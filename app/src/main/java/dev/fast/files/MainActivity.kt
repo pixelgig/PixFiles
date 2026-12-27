@@ -943,7 +943,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     item {
-                                        Modules()
+                                        Modules(revision)
                                         Heading("Recent files", Modifier.padding(vertical = 12.dp))
                                     }
                                 }
@@ -1524,7 +1524,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Modules() {
+private fun Modules(revision: Int) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
@@ -1551,7 +1551,7 @@ private fun Modules() {
     if (expanded) {
         for ((suffix, title) in listOf("storage" to "Storage review", "archives" to "Advanced archives")) {
             val id = context.packageName + "." + suffix
-            val launch = context.packageManager.getLaunchIntentForPackage(id)
+            val launch = remember(id, revision) { context.packageManager.getLaunchIntentForPackage(id) }
             val trusted = context.packageManager.checkSignatures(context.packageName, id) ==
                 android.content.pm.PackageManager.SIGNATURE_MATCH
             TextButton(enabled = downloading.isEmpty(), onClick = {

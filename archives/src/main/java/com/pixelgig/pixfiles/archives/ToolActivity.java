@@ -68,10 +68,7 @@ public class ToolActivity extends Activity {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
     }
 
-    @Override protected void onDestroy() {
-        worker.shutdownNow();
-        super.onDestroy();
-    }
+
 
     File source;
     char[] password;
@@ -83,6 +80,9 @@ public class ToolActivity extends Activity {
     void home() {
         body.removeAllViews();
         line("Archives").setTextSize(26);
+        File[] old = new File(getCacheDir(),"previews").listFiles();
+        if (old != null) for (File item : old)
+            if (System.currentTimeMillis() - item.lastModified() > 86400000L) item.delete();
         EditText input = new EditText(this);
         input.setHint("Password if required");
         input.setInputType(129);
@@ -245,6 +245,7 @@ public class ToolActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        worker.shutdownNow();
         super.onDestroy();
         if (source != null) source.delete();
         if (password != null) Arrays.fill(password,'\0');
