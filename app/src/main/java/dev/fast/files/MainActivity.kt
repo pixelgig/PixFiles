@@ -55,10 +55,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private var returningFromPreview = false
+
     override fun onResume() {
         super.onResume()
         granted = Environment.isExternalStorageManager()
-        revision++
+        if (!returningFromPreview) revision++
+        returningFromPreview = false
     }
 
     override fun onDestroy() {
@@ -170,6 +173,7 @@ class MainActivity : ComponentActivity() {
                         )
                     else i
                 )
+                returningFromPreview = !share
             }
             .onFailure { message(it.message.orEmpty()) }
     }
@@ -308,7 +312,7 @@ class MainActivity : ComponentActivity() {
             problem = ""
             if (path == "") return@LaunchedEffect
             busy = true
-            val engine = Engine()
+            val engine = withContext(Dispatchers.IO) { Engine() }
             val task =
                 launch(Dispatchers.IO) {
                     try {
@@ -325,7 +329,7 @@ class MainActivity : ComponentActivity() {
                                         override fun page(entries: List<Entry>) {
                                             collected.addAll(entries)
                                             val now = SystemClock.elapsedRealtime()
-                                            if (entries.size == 256 && now - last >= 250) {
+                                            if (entries.size == 256 && last == 0L) {
                                                 last = now
                                                 val partial =
                                                     collected.filter {
@@ -347,17 +351,23 @@ class MainActivity : ComponentActivity() {
                                     File(it.path).name != ".PixFilesTrash" &&
                                         (hidden || !File(it.path).name.startsWith("."))
                                 }
-                                .sortedWith(
-                                    compareByDescending<Entry> { it.folder }
-                                        .thenByDescending {
-                                            when (sort) {
-                                                1 -> it.size
-                                                2 -> it.modified
-                                                else -> 0L
-                                            }
+                                .let { files ->
+                                    val keys =
+                                        files.associate {
+                                            it.path to it.path.substringAfterLast('/').lowercase()
                                         }
-                                        .thenBy { File(it.path).name.lowercase() }
-                                )
+                                    files.sortedWith(
+                                        compareByDescending<Entry> { it.folder }
+                                            .thenByDescending {
+                                                when (sort) {
+                                                    1 -> it.size
+                                                    2 -> it.modified
+                                                    else -> 0L
+                                                }
+                                            }
+                                            .thenBy { keys[it.path] }
+                                    )
+                                }
                         withContext(Dispatchers.Main) { entries = result }
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
@@ -373,12 +383,16 @@ class MainActivity : ComponentActivity() {
                 engine.close()
             }
         }
-        LaunchedEffect(tab, system, revision, picker) {
+        LaunchedEffect(tab, system, revision, picker, if (picker) null else settings[appIds]) {
             if (tab == 1)
                 apps =
                     withContext(Dispatchers.IO) {
-                        packageManager
-                            .getInstalledApplications(0)
+                        (if (picker) packageManager.getInstalledApplications(0)
+                            else
+                                settings[appIds].orEmpty().mapNotNull {
+                                    runCatching { packageManager.getApplicationInfo(it, 0) }
+                                        .getOrNull()
+                                })
                             .filter {
                                 !picker || system || it.flags and ApplicationInfo.FLAG_SYSTEM == 0
                             }
@@ -390,7 +404,7 @@ class MainActivity : ComponentActivity() {
             produceState(initialValue = mapOf<String, Long>(), path, entries, busy) {
                 value = emptyMap()
                 if (path.isNotBlank() && path == appRoot && !busy) {
-                    val engine = Engine()
+                    val engine = withContext(Dispatchers.IO) { Engine() }
                     val snapshot = entries
                     val compute =
                         launch(Dispatchers.IO) {
@@ -413,8 +427,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        val visible =
-            remember(entries, query) { entries.filter { File(it.path).name.contains(query, true) } }
+        val filtered by
+            produceState(emptyList<Entry>(), entries, query) {
+                value = emptyList()
+                val term = query
+                val source = entries
+                if (term.isNotEmpty())
+                    value =
+                        withContext(Dispatchers.Default) {
+                            source.filter { it.path.substringAfterLast('/').contains(term, true) }
+                        }
+            }
+        val visible = if (query.isEmpty()) entries else filtered
         val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
         val selectedApps = settings[appIds].orEmpty()
         val journal = remember { Journal(this) }
@@ -424,18 +448,36 @@ class MainActivity : ComponentActivity() {
             }
         LaunchedEffect(Unit) {
             withContext(Dispatchers.IO) { journal.expire(prefs.data.first()[retention] ?: 30) }
-            revision++
         }
         var media by remember { mutableStateOf(PhotoIndex()) }
         var update by remember { mutableStateOf<Upgrade?>(null) }
         var checking by remember { mutableStateOf(false) }
-        LaunchedEffect(tab, path, category, query, revision, refresh) {
-            if (tab == 0 && path == "") {
-                if (query != "") delay(250)
+        var library by remember { mutableStateOf(PhotoIndex()) }
+        LaunchedEffect(revision, refresh) {
+            library =
+                withContext(Dispatchers.IO) {
+                    runCatching { index(this@MainActivity) }.getOrDefault(PhotoIndex())
+                }
+        }
+        LaunchedEffect(library, category, query) {
+            if (category < 0 && query.isBlank()) media = library.copy(matches = emptyList())
+            else {
+                delay(120)
+                val snapshot = library
+                val filter = category
+                val term = query
                 media =
-                    withContext(Dispatchers.IO) {
-                        runCatching { index(this@MainActivity, category, query) }
-                            .getOrDefault(PhotoIndex())
+                    withContext(Dispatchers.Default) {
+                        snapshot.copy(
+                            matches =
+                                snapshot.matches.filterIndexed { i, f ->
+                                    if (i % 512 == 0) ensureActive()
+                                    (filter < 0 ||
+                                        kind(f) == filter ||
+                                        filter == 4 && f.path.contains("/Download/")) &&
+                                        f.name.contains(term, true)
+                                }
+                        )
                     }
             }
         }
@@ -1203,7 +1245,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
-                            Heading("PixFiles 0.2", Modifier.padding(top = 24.dp))
+                            Heading("PixFiles 0.3", Modifier.padding(top = 24.dp))
                             Button(
                                 enabled = !checking,
                                 onClick = {

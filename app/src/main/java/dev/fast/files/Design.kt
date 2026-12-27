@@ -328,7 +328,7 @@ data class PhotoIndex(
     val matches: List<File> = emptyList(),
 )
 
-fun index(c: Context, category: Int, query: String): PhotoIndex {
+fun index(c: Context): PhotoIndex {
     val recent = mutableListOf<File>()
     val hits = mutableListOf<File>()
     val counts = MutableList(7) { 0 }
@@ -354,12 +354,7 @@ fun index(c: Context, category: Int, query: String): PhotoIndex {
                 val download = f.path.contains("/Download/")
                 if (i >= 0) counts[i]++
                 if (download) counts[4]++
-                if (
-                    (category == -1 || category == i || category == 4 && download) &&
-                        f.name.contains(query, true) &&
-                        (category != -1 || query.isNotEmpty())
-                )
-                    hits.add(f)
+                hits.add(f)
             }
         }
     return PhotoIndex(recent, counts, hits)

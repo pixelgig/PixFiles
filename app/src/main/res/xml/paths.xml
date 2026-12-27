@@ -1,1 +1,1 @@
-<paths><root-path name="volumes" path="storage/"/><cache-path name="updates" path="updates/"/></paths>
+<paths><root-path name="volumes" path="storage/"/><cache-path name="updates" path="updates/"/><cache-path name="previews" path="previews/"/></paths>

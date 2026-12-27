@@ -1,4 +1,4 @@
-# PixFiles 0.2
+# PixFiles 0.3 preview
 
 [Download PixFiles v0.2 for ARM64 Android 11+](https://raw.githubusercontent.com/pixelgig/PixFiles/main/downloads/PixFiles-0.2-arm64-debug.apk)
 
@@ -13,13 +13,23 @@ sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358" "plat
 rustup toolchain install 1.88.0
 rustup override set 1.88.0
 rustup target add aarch64-linux-android
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew assemblePreview
+adb install -r app/build/outputs/apk/preview/app-preview.apk
 ```
 
 Gradle invokes native.sh, which uses Cargo and the NDK Clang linker directly. It generates UniFFI Kotlin bindings from the ARM64 shared library. Set ANDROID_NDK_HOME for an alternate NDK path. The app uses JNA for the binding runtime. File management works offline. Manual updates use HTTPS to check GitHub for stable releases with APK attachments. Android asks before installing a newer package with a matching signer. A link in release notes alone is not an attached asset.
 
-## Test build 0.2
+## File previews
+
+The preview build disables Android debugging and uses the local debug signing identity. Use the same keystore as your previous build to update in place.
+
+- Tap an APK in PixFiles to inspect the package, requested permissions and versions. Installation always goes through Android's confirmation screen. A private copy is used for inspection. Split package bundles open as archives.
+- Tap a ZIP to browse folders. Tap a member for a temporary preview or use its download icon to save a copy. Supports unencrypted members up to 32 MiB and ZIPs with at most 100,000 entries. Preview cache entries older than a day are removed on the next preview.
+- XLSX supports sheet switching, scrolling and tapping cells for the full preview. Formula results use cached values when available. Formulas are never executed. Basic date, percentage and boolean formats are supported. Legacy XLS, encrypted workbooks, charts and exact Excel styling are outside this preview. Limits include 12 MiB per XML part, 5,000 populated rows, 256 columns and 100,000 cells per sheet.
+- Tap an image or PDF to hide the header. Pinch or double-tap to zoom and drag to pan. Zoom out before swiping PDF pages. The slider jumps to another page.
+- Audio and video playback use Android's device codecs. Playback pauses when leaving the activity. Audio shows embedded cover art if available. The video player offers full screen, a scrubber, ten-second skips and playback speeds.
+
+## Installation
 
 The new application ID com.pixelgig.pixfiles installs separately from dev.fast.files. Settings, favorites and running transfers do not migrate.
 
