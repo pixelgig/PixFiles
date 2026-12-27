@@ -1,6 +1,6 @@
 # PixFiles 0.3 preview
 
-[Download PixFiles v0.2 for ARM64 Android 11+](https://raw.githubusercontent.com/pixelgig/PixFiles/main/downloads/PixFiles-0.2-arm64-debug.apk)
+[Download PixFiles for ARM64 Android 11+](https://github.com/pixelgig/PixFiles/releases)
 
 Experimental sideloadable file manager for ARM64 Android 11 and newer. Use copies of nonessential files until you have tested your phone and drive. A debug signing key is local to the build machine. Use a personal release key for long-term upgrades.
 
@@ -18,6 +18,12 @@ adb install -r app/build/outputs/apk/preview/app-preview.apk
 ```
 
 Gradle invokes native.sh, which uses Cargo and the NDK Clang linker directly. It generates UniFFI Kotlin bindings from the ARM64 shared library. Set ANDROID_NDK_HOME for an alternate NDK path. The app uses JNA for the binding runtime. File management works offline. Manual updates use HTTPS to check GitHub for stable releases with APK attachments. Android asks before installing a newer package with a matching signer. A link in release notes alone is not an attached asset.
+
+## Publish an APK from a version tag
+
+Set the Actions repository secrets `PIXFILES_KEYSTORE_BASE64` (base64-encoded keystore), `PIXFILES_STORE_PASSWORD` and `PIXFILES_KEY_PASSWORD`. Set the Actions repository variables `PIXFILES_KEY_ALIAS` and `PIXFILES_SIGNER_SHA256`. Use the 64-character certificate SHA-256 digest printed by `apksigner verify --print-certs` for an APK signed with that keystore. Use the signing key from the previous release for in-place upgrades.
+
+Update `versionName` and increment `versionCode` in `app/build.gradle.kts`. Push a tag such as `v0.4` that matches `versionName` on the release commit. GitHub Actions tests, builds and verifies the signed ARM64 APK. The release job attaches the APK and its SHA-256 checksum to a draft, verifies the uploaded files, then publishes it. Tags with a suffix such as `v0.4-beta.1` create prereleases. An existing draft keeps its prerelease setting.
 
 ## File previews
 

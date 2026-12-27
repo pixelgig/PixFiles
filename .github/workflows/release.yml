@@ -1,0 +1,142 @@
+name: Release PixFiles APK
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+
+permissions: {}
+
+concurrency:
+  group: pixfiles-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android and Rust build tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Test Rust and build unsigned APK
+        run: |
+          cargo test --locked --manifest-path rust_core/Cargo.toml
+          cargo test --locked --manifest-path rust_core/Cargo.toml --features pipeline --test io
+          ./gradlew --no-daemon assembleRelease
+      - name: Sign, verify and package APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PIXFILES_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.PIXFILES_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.PIXFILES_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PIXFILES_KEY_ALIAS }}
+          SIGNER_SHA256: ${{ vars.PIXFILES_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Set the PIXFILES_KEYSTORE_BASE64 repository secret}"
+          : "${STORE_PASSWORD:?Set the PIXFILES_STORE_PASSWORD repository secret}"
+          : "${KEY_PASSWORD:?Set the PIXFILES_KEY_PASSWORD repository secret}"
+          : "${KEY_ALIAS:?Set the PIXFILES_KEY_ALIAS repository variable}"
+          : "${SIGNER_SHA256:?Set the PIXFILES_SIGNER_SHA256 repository variable}"
+
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+          version="${RELEASE_TAG#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          apk="PixFiles-$version-arm64.apk"
+
+          signing_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_dir/keystore"
+          unset KEYSTORE_BASE64
+          mkdir -p release
+          "$build_tools/zipalign" -P 16 -f 4 "$unsigned" "$signing_dir/aligned.apk"
+          "$build_tools/apksigner" sign --ks "$signing_dir/keystore" \
+            --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD --out "release/$apk" "$signing_dir/aligned.apk"
+          unset STORE_PASSWORD KEY_PASSWORD
+
+          signature="$("$build_tools/apksigner" verify --print-certs "release/$apk")"
+          signer="$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$signature")"
+          [[ "$signer" == "${SIGNER_SHA256,,}" ]]
+          "$build_tools/zipalign" -c -P 16 4 "release/$apk"
+          unzip -tq "release/$apk"
+          badging="$("$build_tools/aapt" dump badging "release/$apk")"
+          [[ "$badging" == *"package: name='com.pixelgig.pixfiles'"* ]]
+          [[ "$badging" == *"versionName='$version'"* ]]
+          [[ "$badging" == *"sdkVersion:'30'"* ]]
+          [[ "$badging" == *"native-code: 'arm64-v8a'"* ]]
+          unzip -Z1 "release/$apk" lib/arm64-v8a/libfastfiles.so
+          [[ "$(stat -c %s "release/$apk")" -lt 150000000 ]]
+          cd release
+          sha256sum "$apk" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-apk
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-apk
+      - name: Upload and publish GitHub release
+        run: |
+          set -euo pipefail
+          apk="PixFiles-${RELEASE_TAG#v}-arm64.apk"
+          sha256sum --check SHA256SUMS.txt
+          if ! gh release view "$RELEASE_TAG" --json isDraft >/dev/null; then
+            flags=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes "${flags[@]}"
+          fi
+
+          release="$(gh release view "$RELEASE_TAG" --json apiUrl,isDraft,body)"
+          release_id="$(jq -er '.apiUrl | split("/") | last' <<< "$release")"
+          draft="$(jq -r '.isDraft' <<< "$release")"
+          assets_route="repos/$GH_REPO/releases/$release_id/assets"
+          for file in "$apk" SHA256SUMS.txt; do
+            assets="$(gh api --paginate --slurp "$assets_route")"
+            digest="$(jq -r --arg name "$file" '[.[][] | select(.name == $name)][0] | if . then .digest // "missing-digest" else "" end' <<< "$assets")"
+            if [[ -z "$digest" && "$draft" == true ]]; then
+              gh release upload "$RELEASE_TAG" "$file"
+            fi
+            expected="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            gh api --paginate --slurp "$assets_route" |
+              jq -e --arg name "$file" --arg digest "$expected" \
+                'any(.[][]; .name == $name and .state == "uploaded" and .digest == $digest)' >/dev/null
+          done
+
+          if [[ "$draft" == true ]]; then
+            # Remove any standalone checksum left by a previous local build.
+            jq -r '.body // ""' <<< "$release" |
+              sed -E '/^SHA-256: [[:xdigit:]]{64}[[:space:]]*$/d' > release-notes.md
+            printf '\nVerify the APK with the attached SHA256SUMS.txt.\n' >> release-notes.md
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md --draft=false
+          fi
+          gh release view "$RELEASE_TAG" --json isDraft,url |
+            jq -er 'select(.isDraft == false) | .url'
