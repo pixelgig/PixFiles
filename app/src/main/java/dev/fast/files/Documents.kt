@@ -142,11 +142,81 @@ fun Spreadsheet(uri: Uri) {
                         Notice("Empty worksheet", "No populated cells were found.")
                     } else {
                         val scroll = rememberScrollState()
+                        val rows = rememberLazyListState()
+                        val scope = rememberCoroutineScope()
+                        val cellWidth = with(LocalDensity.current) { 142.dp.roundToPx() }
+                        var term by remember { mutableStateOf("") }
+                        var header by remember { mutableIntStateOf(0) }
+                        var card by remember { mutableIntStateOf(-1) }
+                        var status by remember { mutableStateOf("") }
+                        var cursor by remember { mutableIntStateOf(-1) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(term, { term = it; cursor = -1; status = "" },
+                                Modifier.weight(1f), singleLine = true,
+                                label = { Text("Find text or jump to #B12") })
+                            TextButton(enabled = term.isNotBlank(), onClick = {
+                                val needle = term.trim()
+                                scope.launch {
+                                    val match = withContext(Dispatchers.Default) {
+                                        val address = Regex("#([A-Z]+)([0-9]+)").matchEntire(needle.uppercase())
+                                        if (address != null) {
+                                            val col = (0 until t.width).indexOfFirst { letters(it) == address.groupValues[1] }
+                                            val row = t.rows.indexOfFirst { it.first == address.groupValues[2].toIntOrNull() }
+                                            if (row >= 0 && col >= 0) row to col else null
+                                        } else {
+                                            val hits = t.rows.asSequence().flatMapIndexed { i, r ->
+                                                r.second.entries.sortedBy { it.key }.asSequence()
+                                                    .filter { it.value.contains(needle, true) }
+                                                    .map { i to it.key }
+                                            }
+                                            hits.firstOrNull { it.first * t.width + it.second > cursor } ?: hits.firstOrNull()
+                                        }
+                                    }
+                                    if (term.trim() != needle) return@launch
+                                    if (match == null) status = "No match in preview"
+                                    else {
+                                        val (i, col) = match
+                                        cursor = i * t.width + col
+                                        rows.scrollToItem(i)
+                                        scroll.scrollTo(col * cellWidth)
+                                        status = letters(col) + t.rows[i].first + "  " + t.rows[i].second[col].orEmpty()
+                                    }
+                                }
+                            }) { Text("Find next") }
+                        }
+                        Text(status.ifEmpty { "Tap a row number for row view" }, maxLines = 2)
+                        if (card >= 0) {
+                            val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = card) { t.rows.size }
+                            AlertDialog(onDismissRequest = { card = -1 },
+                                title = { Text("Row " + t.rows[pager.currentPage].first) },
+                                text = {
+                                    androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.height(360.dp)) { index ->
+                                        val row = t.rows[index].second
+                                        LazyColumn(Modifier.fillMaxSize()) {
+                                            items(row.keys.sorted()) { col ->
+                                                Text(t.rows[header].second[col].orEmpty().ifBlank { letters(col) },
+                                                    color = colors.primary)
+                                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                                    Text(row[col].orEmpty(), Modifier.padding(vertical = 8.dp))
+                                                }
+                                                HorizontalDivider()
+                                            }
+                                        }
+                                    }
+                                },
+                                dismissButton = { TextButton(onClick = { header = pager.currentPage }) { Text("Use as headers") } },
+                                confirmButton = { TextButton(onClick = {
+                                    val i = pager.currentPage
+                                    val text = (0 until t.width).joinToString("\t") { t.rows[i].second[it].orEmpty() }
+                                    c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Row", text))
+                                    card = -1
+                                }) { Text("Copy row") } })
+                        }
                         Row(Modifier.fillMaxWidth().background(colors.primaryContainer)) {
                             Cell("#", true)
                             SheetCells(scroll, t.width) { letters(it) }
                         }
-                        LazyColumn(Modifier.weight(1f)) {
+                        LazyColumn(Modifier.weight(1f), state = rows) {
                             itemsIndexed(t.rows) { i, row ->
                                 Row(
                                     Modifier.fillMaxWidth()
@@ -155,7 +225,7 @@ fun Spreadsheet(uri: Uri) {
                                             else colors.surfaceContainer
                                         )
                                 ) {
-                                    Cell(row.first.toString(), true)
+                                    Cell(row.first.toString(), true) { card = i }
                                     SheetCells(scroll, t.width) { row.second[it].orEmpty() }
                                 }
                             }
@@ -185,14 +255,14 @@ private fun RowScope.SheetCells(scroll: ScrollState, width: Int, value: (Int) ->
 }
 
 @Composable
-private fun Cell(value: String, small: Boolean = false) {
+private fun Cell(value: String, small: Boolean = false, action: (() -> Unit)? = null) {
     var show by remember { mutableStateOf(false) }
     Text(
         value,
         Modifier.width(if (small) 56.dp else 142.dp)
             .height(42.dp)
             .border(.5.dp, colors.onSurfaceVariant.copy(.18f))
-            .clickable(enabled = value.isNotBlank()) { show = true }
+            .clickable(enabled = value.isNotBlank()) { if (action != null) action() else show = true }
             .padding(10.dp),
         fontSize = 14.sp,
         maxLines = 1,
