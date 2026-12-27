@@ -1,6 +1,6 @@
 # PixFiles 0.3 preview
 
-[Download PixFiles for ARM64 Android 11+](https://github.com/pixelgig/PixFiles/releases)
+[Download PixFiles v0.3 APK for ARM64 Android 11+](https://raw.githubusercontent.com/pixelgig/PixFiles/main/downloads/PixFiles-0.3-arm64-preview.apk)
 
 Experimental sideloadable file manager for ARM64 Android 11 and newer. Use copies of nonessential files until you have tested your phone and drive. A debug signing key is local to the build machine. Use a personal release key for long-term upgrades.
 
