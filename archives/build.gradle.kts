@@ -3,7 +3,7 @@ android {
     namespace = "com.pixelgig.pixfiles.archives"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.pixelgig.pixfiles.archives"
+        applicationId = if (project.hasProperty("modularTest")) "com.pixelgig.pixfiles.test.archives" else "com.pixelgig.pixfiles.archives"
         minSdk = 30
         targetSdk = 36
         versionCode = 1

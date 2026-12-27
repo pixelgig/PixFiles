@@ -27,6 +27,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
       - name: Install Android and Rust build tools
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android
@@ -35,7 +38,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust_core/Cargo.toml
           cargo test --locked --manifest-path rust_core/Cargo.toml --features pipeline --test io
-          ./gradlew --no-daemon assembleRelease
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash gradlew --no-daemon assembleRelease
       - name: Sign, verify and package APK
         env:
           KEYSTORE_BASE64: ${{ secrets.PIXFILES_KEYSTORE_BASE64 }}
@@ -66,6 +70,16 @@ jobs:
           "$build_tools/apksigner" sign --ks "$signing_dir/keystore" \
             --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
             --key-pass env:KEY_PASSWORD --out "release/$apk" "$signing_dir/aligned.apk"
+          for module in storage archives; do
+            input="$module/build/outputs/apk/release/$module-release-unsigned.apk"
+            "$build_tools/zipalign" -P 16 -f 4 "$input" "$signing_dir/$module.apk"
+            "$build_tools/apksigner" sign --ks "$signing_dir/keystore" \
+              --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
+              --key-pass env:KEY_PASSWORD --out "release/$module.apk" "$signing_dir/$module.apk"
+            "$build_tools/apksigner" verify "release/$module.apk"
+            badging="$("$build_tools/aapt" dump badging "release/$module.apk")"
+            [[ "$badging" == *"package: name='com.pixelgig.pixfiles.$module'"* ]]
+          done
           unset STORE_PASSWORD KEY_PASSWORD
 
           signature="$("$build_tools/apksigner" verify --print-certs "release/$apk")"
@@ -81,7 +95,7 @@ jobs:
           unzip -Z1 "release/$apk" lib/arm64-v8a/libfastfiles.so
           [[ "$(stat -c %s "release/$apk")" -lt 150000000 ]]
           cd release
-          sha256sum "$apk" > SHA256SUMS.txt
+          sha256sum "$apk" storage.apk archives.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: verified-apk
@@ -119,7 +133,7 @@ jobs:
           release_id="$(jq -er '.apiUrl | split("/") | last' <<< "$release")"
           draft="$(jq -r '.isDraft' <<< "$release")"
           assets_route="repos/$GH_REPO/releases/$release_id/assets"
-          for file in "$apk" SHA256SUMS.txt; do
+          for file in "$apk" storage.apk archives.apk SHA256SUMS.txt; do
             assets="$(gh api --paginate --slurp "$assets_route")"
             digest="$(jq -r --arg name "$file" '[.[][] | select(.name == $name)][0] | if . then .digest // "missing-digest" else "" end' <<< "$assets")"
             if [[ -z "$digest" && "$draft" == true ]]; then

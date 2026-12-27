@@ -1526,21 +1526,58 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Modules() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf("") }
+    var requested by rememberSaveable { mutableStateOf("") }
+    val localInstaller = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && requested.isNotBlank()) scope.launch {
+            val expected = requested
+            downloading = expected.substringAfterLast('.')
+            try {
+                val installer = withContext(Dispatchers.IO) {
+                    val input = requireNotNull(context.contentResolver.openInputStream(uri))
+                    input.use { prepareInstaller(context, expected, it) }
+                }
+                context.startActivity(installer)
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "Install unavailable", Toast.LENGTH_LONG).show()
+            } finally { downloading = "" }
+        }
+    }
     TextButton(onClick = { expanded = !expanded }) { Text("Optional modules") }
     if (expanded) {
         for ((suffix, title) in listOf("storage" to "Storage review", "archives" to "Advanced archives")) {
-            val id = "com.pixelgig.pixfiles." + suffix
+            val id = context.packageName + "." + suffix
             val launch = context.packageManager.getLaunchIntentForPackage(id)
             val trusted = context.packageManager.checkSignatures(context.packageName, id) ==
                 android.content.pm.PackageManager.SIGNATURE_MATCH
-            TextButton(onClick = {
-                val intent = if (trusted && launch != null) launch else Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://github.com/pixelgig/PixFiles/releases"))
-                runCatching { context.startActivity(intent) }.onFailure {
-                    Toast.makeText(context, "No browser available", Toast.LENGTH_SHORT).show()
+            TextButton(enabled = downloading.isEmpty(), onClick = {
+                if (trusted && launch != null) context.startActivity(launch)
+                else if (context.packageName.endsWith(".test")) {
+                    requested = id
+                    localInstaller.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                } else scope.launch {
+                    downloading = suffix
+                    val url = "https://github.com/pixelgig/PixFiles/releases/latest/download/$suffix.apk"
+                    try {
+                        val installer = withContext(Dispatchers.IO) {
+                            fetchUpdate(context, Upgrade("module", url), id)
+                        }
+                        context.startActivity(installer)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, e.message ?: "Install unavailable", Toast.LENGTH_LONG).show()
+                    } finally { downloading = "" }
                 }
-            }) { Text(if (trusted && launch != null) "Open $title" else "Find $title on GitHub") }
+            }) {
+                Text(when {
+                    downloading == suffix -> "Checking $title…"
+                    trusted && launch != null -> "Open $title"
+                    else -> "Install $title"
+                })
+            }
         }
     }
 }

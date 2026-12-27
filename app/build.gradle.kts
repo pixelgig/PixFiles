@@ -10,6 +10,7 @@ android {
  compileSdk=36
  defaultConfig {
   applicationId=if (project.hasProperty("modularTest")) "com.pixelgig.pixfiles.test" else "com.pixelgig.pixfiles"
+  manifestPlaceholders["appLabel"] = if (project.hasProperty("modularTest")) "PixFiles Test" else "PixFiles"
   minSdk=30
   targetSdk=36
   versionCode=4

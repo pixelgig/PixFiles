@@ -3,7 +3,7 @@ android {
     namespace = "com.pixelgig.pixfiles.storage"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.pixelgig.pixfiles.storage"
+        applicationId = if (project.hasProperty("modularTest")) "com.pixelgig.pixfiles.test.storage" else "com.pixelgig.pixfiles.storage"
         minSdk = 30
         targetSdk = 36
         versionCode = 1

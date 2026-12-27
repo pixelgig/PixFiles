@@ -132,7 +132,7 @@ fun checkUpdate(c: Context): Upgrade? {
             val url = assets.getJSONObject(j).getString("browser_download_url")
             if (
                 url.startsWith("https://github.com/pixelgig/PixFiles/releases/download/", true) &&
-                    url.endsWith(".apk", true)
+                    url.endsWith("-arm64.apk", true)
             )
                 return Upgrade(tag, url)
         }
@@ -140,11 +140,16 @@ fun checkUpdate(c: Context): Upgrade? {
     return null
 }
 
-fun fetchUpdate(c: Context, upgrade: Upgrade): Intent {
-    val file = File(File(c.cacheDir, "updates").apply { mkdirs() }, "PixFiles.apk")
+fun fetchUpdate(c: Context, upgrade: Upgrade, expected: String = c.packageName): Intent {
     val conn = connection(upgrade.url)
     try {
-        conn.inputStream.use { input ->
+        return conn.inputStream.use { prepareInstaller(c, expected, it) }
+    } finally { conn.disconnect() }
+}
+
+internal fun prepareInstaller(c: Context, expected: String, input: java.io.InputStream): Intent {
+    val file = File(File(c.cacheDir, "updates").apply { mkdirs() }, "$expected.apk")
+    try {
             file.outputStream().use { out ->
                 val buf = ByteArray(65536)
                 var total = 0
@@ -156,15 +161,14 @@ fun fetchUpdate(c: Context, upgrade: Upgrade): Intent {
                     out.write(buf, 0, n)
                 }
             }
-        }
         val pm = c.packageManager
         val old = pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
         val apk =
             pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
                 ?: error("Invalid APK")
         check(
-            apk.packageName == c.packageName &&
-                apk.longVersionCode > old.longVersionCode &&
+            apk.packageName == expected &&
+                (expected != c.packageName || apk.longVersionCode > old.longVersionCode) &&
                 apk.signingInfo!!.apkContentsSigners.toSet() ==
                     old.signingInfo!!.apkContentsSigners.toSet()
         ) {
@@ -177,7 +181,5 @@ fun fetchUpdate(c: Context, upgrade: Upgrade): Intent {
     } catch (e: Exception) {
         file.delete()
         throw e
-    } finally {
-        conn.disconnect()
     }
 }
