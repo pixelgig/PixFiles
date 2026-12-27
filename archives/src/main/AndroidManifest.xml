@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries><package android:name="com.pixelgig.pixfiles.test"/><package android:name="com.pixelgig.pixfiles"/></queries>
     <application android:label="PixFiles Archives" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".ToolActivity" android:exported="true">
             <intent-filter>

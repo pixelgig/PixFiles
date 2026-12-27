@@ -3,6 +3,8 @@
 package dev.fast.files
 
 import android.content.Context
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.input.pointer.pointerInput
 import android.provider.MediaStore
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -268,6 +270,8 @@ fun FileTile(
     hold: () -> Unit,
     open: () -> Unit,
 ) {
+    var peeking by remember(file) { mutableStateOf(false) }
+    if (peeking) HoldPreview(file)
     val cat = kind(file)
     val mod =
         Modifier.fillMaxWidth()
@@ -277,7 +281,23 @@ fun FileTile(
             .padding(vertical = 7.dp, horizontal = 3.dp)
     val art: @Composable () -> Unit = {
         Box(
-            Modifier.size(if (grid) 68.dp else 42.dp).clip(RoundedCornerShape(10.dp)),
+            Modifier.size(if (grid) 68.dp else 42.dp).clip(RoundedCornerShape(10.dp))
+                .then(if (folder || selected) Modifier else Modifier.pointerInput(file) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val press = awaitLongPressOrCancellation(down.id)
+                        if (press != null) {
+                            press.consume()
+                            peeking = true
+                            try {
+                                do {
+                                    val event = awaitPointerEvent()
+                                    event.changes.forEach { it.consume() }
+                                } while (event.changes.any { it.pressed })
+                            } finally { peeking = false }
+                        }
+                    }
+                }),
             contentAlignment = Alignment.Center,
         ) {
             when {

@@ -225,7 +225,9 @@ public class ToolActivity extends Activity {
                     browse();
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,getContentResolver().getType(uri))
-                            .setClassName("com.pixelgig.pixfiles","dev.fast.files.Viewer")
+                            .setClassName(getPackageManager().checkSignatures(getPackageName(), "com.pixelgig.pixfiles.test")
+                                == android.content.pm.PackageManager.SIGNATURE_MATCH ? "com.pixelgig.pixfiles.test" :
+                                "com.pixelgig.pixfiles","dev.fast.files.Viewer")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
                     } catch (ActivityNotFoundException e) { line("Install PixFiles to preview"); }
                 });

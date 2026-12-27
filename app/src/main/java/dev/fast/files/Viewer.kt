@@ -142,16 +142,67 @@ private fun Context.inspect(uri: Uri, hint: String?): Document {
     return Document(name, mime, length, mode, text)
 }
 
+internal object PreviewNeighbors {
+    var files = emptyList<File>()
+    var initial: Uri? = null
+}
+
+@Composable
+internal fun HoldPreview(file: File) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val result by produceState<Result<Pair<Uri, Document>>?>(null, file) {
+        value = background {
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            uri to context.inspect(uri, null)
+        }
+    }
+    androidx.compose.ui.window.Popup(alignment = Alignment.Center) {
+        Surface(Modifier.fillMaxWidth(.92f).fillMaxHeight(.66f), shape = MaterialTheme.shapes.extraLarge,
+            shadowElevation = 12.dp) {
+            Column(Modifier.padding(16.dp)) {
+                Heading(file.name)
+                val preview = result?.getOrNull()
+                if (preview == null) {
+                    if (result == null) Wait("Reading preview") else Sub("Preview unavailable")
+                } else {
+                    val (uri, info) = preview
+                    Sub(info.mode + " · " + Formatter.formatShortFileSize(context, info.length.coerceAtLeast(0)))
+                    when (info.mode) {
+                        "Image" -> Photo(uri, info.name) {}
+                        "PDF" -> PdfPages(uri) {}
+                        "XLSX" -> Spreadsheet(uri)
+                        "Text" -> Text(info.snippet.take(2000))
+                        "ZIP" -> ZipBrowser(uri)
+                        "APK" -> PackageCard(uri)
+                        "Video", "Audio" -> Playback(uri, info.name, info.mode == "Audio", false) {}
+                        else -> Text(info.snippet)
+                    }
+                }
+            }
+        }
+    }
+}
+
 class Viewer : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val u = intent.data
-        if (u == null || u.scheme != "content" || intent.action != Intent.ACTION_VIEW) {
+        val initialUri = intent.data
+        if (initialUri == null || initialUri.scheme != "content" || intent.action != Intent.ACTION_VIEW) {
             finish()
             return
         }
+        val neighbors = if (initialUri == PreviewNeighbors.initial) PreviewNeighbors.files else emptyList()
         setContent {
+            var position by androidx.compose.runtime.saveable.rememberSaveable {
+                mutableIntStateOf(intent.getIntExtra("position", -1))
+            }
+            val u = remember(position) {
+                neighbors.getOrNull(position)?.let {
+                    runCatching { androidx.core.content.FileProvider.getUriForFile(this, packageName + ".files", it) }.getOrNull()
+                } ?: initialUri
+            }
+            key(u) {
             var info by remember { mutableStateOf<Result<Document>?>(null) }
             var immersive by remember { mutableStateOf(false) }
             var details by remember { mutableStateOf(false) }
@@ -159,7 +210,7 @@ class Viewer : ComponentActivity() {
             val visual = doc?.mode in listOf("Audio", "Video", "Image")
             val dark = visual || isSystemInDarkTheme()
             LaunchedEffect(u) {
-                info = background { inspect(u, intent.type) }
+                info = background { inspect(u, if (u == initialUri) intent.type else null) }
                 withContext(Dispatchers.IO) {
                     File(cacheDir, "previews")
                         .listFiles()
@@ -188,7 +239,18 @@ class Viewer : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Tool("arrow_back", "Back") { finish() }
-                                Column(Modifier.weight(1f)) {
+                                Column(Modifier.weight(1f).pointerInput(position) {
+                                    var distance = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { distance = 0f },
+                                        onDragEnd = {
+                                            val target = position + if (distance < 0) 1 else -1
+                                            if (kotlin.math.abs(distance) > 44.dp.toPx() && target in neighbors.indices)
+                                                position = target
+                                        }
+                                    ) { _, dx -> distance += dx }
+                                }) {
+                                    if (position in neighbors.indices) Sub("Swipe here · ${position + 1} of ${neighbors.size}")
                                     Heading(doc?.name ?: "Preview", size = 17)
                                     doc?.let {
                                         Sub(
@@ -286,6 +348,7 @@ class Viewer : ComponentActivity() {
                             },
                         )
                 }
+            }
             }
         }
     }

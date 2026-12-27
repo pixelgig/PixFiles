@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
 
     private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
-    private fun openFile(f: File, share: Boolean) {
+    private fun openFile(f: File, share: Boolean, neighbors: List<File> = emptyList()) {
         runCatching {
                 val u = FileProvider.getUriForFile(this, "$packageName.files", f)
                 val mime =
@@ -165,6 +165,11 @@ class MainActivity : ComponentActivity() {
                         Intent(this, Viewer::class.java)
                             .setAction(Intent.ACTION_VIEW)
                             .setDataAndType(u, mime)
+                if (!share) {
+                    PreviewNeighbors.files = neighbors
+                    PreviewNeighbors.initial = u
+                    i.putExtra("position", neighbors.indexOf(f))
+                }
                 startActivity(
                     if (share)
                         Intent.createChooser(
@@ -954,7 +959,7 @@ class MainActivity : ComponentActivity() {
                                             selection = if (f.path in selection) selection - f.path else selection + f.path
                                         },
                                     ) {
-                                        if (selection.isEmpty()) openFile(f, false)
+                                        if (selection.isEmpty()) openFile(f, false, list)
                                         else selection = if (f.path in selection) selection - f.path else selection + f.path
                                     }
                                     if (!browsing) TextButton(onClick = {
@@ -1072,7 +1077,7 @@ class MainActivity : ComponentActivity() {
                                                     input = e.path
                                                     dialog = "Export"
                                                 }
-                                                else -> openFile(f, false)
+                                                else -> openFile(f, false, visible.filterNot { it.folder }.map { File(it.path) })
                                             }
                                         }
                                     }
@@ -1525,7 +1530,7 @@ private fun Modules() {
     TextButton(onClick = { expanded = !expanded }) { Text("Optional modules") }
     if (expanded) {
         for ((suffix, title) in listOf("storage" to "Storage review", "archives" to "Advanced archives")) {
-            val id = context.packageName + "." + suffix
+            val id = "com.pixelgig.pixfiles." + suffix
             val launch = context.packageManager.getLaunchIntentForPackage(id)
             val trusted = context.packageManager.checkSignatures(context.packageName, id) ==
                 android.content.pm.PackageManager.SIGNATURE_MATCH

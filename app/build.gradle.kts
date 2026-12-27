@@ -9,7 +9,7 @@ android {
  namespace="dev.fast.files"
  compileSdk=36
  defaultConfig {
-  applicationId="com.pixelgig.pixfiles"
+  applicationId=if (project.hasProperty("modularTest")) "com.pixelgig.pixfiles.test" else "com.pixelgig.pixfiles"
   minSdk=30
   targetSdk=36
   versionCode=4

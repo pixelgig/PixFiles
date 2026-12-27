@@ -17,6 +17,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
       - name: Install toolchains
         run: |
           rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
@@ -24,7 +25,7 @@ jobs:
       - name: Build preview and optional modules
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          ./gradlew --no-daemon :storage:assembleDebug :archives:assembleDebug :app:assemblePreview --continue
+          bash gradlew --no-daemon -PmodularTest=true :storage:assembleDebug :archives:assembleDebug :app:assemblePreview --continue
       - name: Verify preview signatures
         run: |
           for apk in app/build/outputs/apk/preview/app-preview.apk storage/build/outputs/apk/debug/storage-debug.apk archives/build/outputs/apk/debug/archives-debug.apk; do
