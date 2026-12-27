@@ -1,7 +1,6 @@
-# 0.1 — Experimental debug build
+# 0.2 — Local redesign preview
 
-- Added mounted-storage browser, selection, file actions, app icons, public folder mappings and pinning.
-- Added Rust transfers with cancellation, progress, conflict policies and optional byte verification.
-- Added persistent transfer queue, foreground notification, true-black mode and system eject shortcut.
-- Added optional restricted-folder listing and export and experimental read-only USB extraction.
-- Known limitations and the device test plan are recorded in VALIDATION.md.
+- Adopted the supplied Outfit and Material Symbols fonts, rounded dock, home storage cards, categories, recent files and adaptive sidebar.
+- Added opt-in app tiles, direct media folder navigation, directory shortcuts and APK export.
+- Added image, text, PDF and media previews, manual signed update checks, a permission manager and undo for supported operations.
+- Replaced normal deletion with a per-folder recycle bin. Do not rely on it as a backup.

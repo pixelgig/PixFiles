@@ -7,11 +7,21 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
  <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
  <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
- <application android:icon="@mipmap/launcher" android:allowBackup="false" android:label="My Fast Files" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+ <application android:icon="@mipmap/launcher" android:allowBackup="false" android:label="PixFiles" android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter>
     <action android:name="android.intent.action.MAIN"/>
     <category android:name="android.intent.category.LAUNCHER"/>
+   </intent-filter>
+  </activity>
+  <activity android:name=".Viewer" android:exported="true">
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <data android:scheme="content"/>
+    <data android:mimeType="image/*"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="text/*"/><data android:mimeType="application/pdf"/><data android:mimeType="application/json"/>
    </intent-filter>
   </activity>
   <service android:name=".CopyEngineService" android:foregroundServiceType="dataSync" android:exported="false"/>

@@ -85,6 +85,7 @@ data class Status(
     val file: String = "",
     val fraction: Float = 0f,
     val info: String = "",
+    val samples: List<Pair<Long, Double>> = emptyList(),
 )
 
 class CopyEngineService : Service() {
@@ -130,7 +131,7 @@ class CopyEngineService : Service() {
                 PendingIntent.FLAG_IMMUTABLE,
             )
         return Notification.Builder(this, "copies")
-            .setContentTitle("My Fast Files")
+            .setContentTitle("PixFiles")
             .setContentText(s)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
@@ -189,16 +190,23 @@ class CopyEngineService : Service() {
         var job = batch.copy(state = "Running")
         var skipped = batch.detail.substringBefore(" ").toLongOrNull() ?: 0L
         var lastNotification = 0L
+        var samples = listOf<Pair<Long, Double>>()
         try {
             val paths = job.paths()
             for (index in job.next until paths.size) {
                 if (pause || cancel) break
                 val name = File(paths[index]).name
                 status.value = Status(job.id, "Preparing", name)
-                val start = SystemClock.elapsedRealtime()
+                var start = SystemClock.elapsedRealtime()
+                var previousBytes = 0L
                 val engine = Engine()
                 active = engine
                 if (cancel) engine.cancel()
+                val from = File(paths[index])
+                val to = File(job.dest, from.name)
+                val identity =
+                    if (job.moving && !to.exists()) runCatching { stamp(from) }.getOrNull()
+                    else null
                 val report =
                     try {
                         engine.transfer(
@@ -215,9 +223,17 @@ class CopyEngineService : Service() {
                                     count: Long,
                                     finishing: Boolean,
                                 ) {
+                                    val tick = SystemClock.elapsedRealtime()
                                     val speed =
-                                        bytes * 1000.0 /
-                                            (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
+                                        (bytes - previousBytes).coerceAtLeast(0) * 1000.0 /
+                                            (tick - start).coerceAtLeast(1)
+                                    if (tick - start >= 100) {
+                                        samples =
+                                            samples.dropWhile { tick - it.first > 30000 } +
+                                                (tick to speed)
+                                        previousBytes = bytes
+                                        start = tick
+                                    }
                                     val info =
                                         "%.1f MB/s · %d s left · %d/%d"
                                             .format(
@@ -239,6 +255,7 @@ class CopyEngineService : Service() {
                                                     paths.size)
                                                 .coerceAtMost(.999f),
                                             info,
+                                            samples,
                                         )
                                     val now = SystemClock.elapsedRealtime()
                                     if (now - lastNotification >= 1000) {
@@ -253,6 +270,10 @@ class CopyEngineService : Service() {
                         engine.close()
                     }
                 if (report.errors.isNotEmpty()) error(report.errors.joinToString())
+                if (identity != null && report.skipped == 0L && !from.exists())
+                    runCatching {
+                        if (stamp(to) == identity) Journal(this@CopyEngineService).record(from, to)
+                    }
                 skipped += report.skipped
                 job = job.copy(next = index + 1, detail = "$skipped skipped")
                 jobs.save(job)

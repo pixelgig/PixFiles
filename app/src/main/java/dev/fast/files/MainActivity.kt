@@ -15,12 +15,13 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.datastore.preferences.core.*
@@ -33,10 +34,13 @@ import org.json.JSONArray
 import uniffi.fastfiles.*
 
 private val Context.prefs by preferencesDataStore("settings")
-private val darkKey = booleanPreferencesKey("oled")
+private val themeKey = stringPreferencesKey("theme")
+private val appIds = stringSetPreferencesKey("selectedApps")
+private val retention = intPreferencesKey("retention")
+private val favs = stringSetPreferencesKey("favorites")
 private val checkKey = booleanPreferencesKey("verify")
 
-private data class Volume(val dir: File, val title: String, val detail: String)
+data class Volume(val dir: File, val title: String, val detail: String, val used: Float)
 
 private data class App(val info: ApplicationInfo, val label: String)
 
@@ -67,20 +71,10 @@ class MainActivity : ComponentActivity() {
         storage.registerStorageVolumeCallback(mainExecutor, callback)
         setContent {
             val prefs by prefs.data.collectAsState(initial = emptyPreferences())
-            val dark = isSystemInDarkTheme() || prefs[darkKey] == true
-            val colors =
-                when {
-                    Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
-                    Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
-                    dark -> darkColorScheme()
-                    else -> lightColorScheme()
-                }
-            MaterialTheme(
-                colorScheme =
-                    if (prefs[darkKey] == true)
-                        colors.copy(background = Color.Black, surface = Color.Black)
-                    else colors
-            ) {
+            val mode = prefs[themeKey] ?: "System"
+            val dark =
+                mode == "OLED" || mode == "Dark" || (mode == "System" && isSystemInDarkTheme())
+            PixTheme(dark, oled = mode == "OLED") {
                 Surface(Modifier.fillMaxSize()) {
                     if (granted) Browser(prefs)
                     else
@@ -88,7 +82,7 @@ class MainActivity : ComponentActivity() {
                             Modifier.safeDrawingPadding().padding(28.dp),
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Text("My Fast Files", style = MaterialTheme.typography.headlineLarge)
+                            Text("PixFiles", style = MaterialTheme.typography.headlineLarge)
                             Text(
                                 "Allow access to shared storage to browse folders and transfer files between your phone and mounted drives. Your files stay on this device.",
                                 Modifier.padding(vertical = 20.dp),
@@ -122,6 +116,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun exportApk(id: String): String {
+        val app = packageManager.getApplicationInfo(id, 0)
+        val splits = app.splitSourceDirs.orEmpty()
+        val target =
+            File(
+                Environment.getExternalStoragePublicDirectory("Download"),
+                id + if (splits.isEmpty()) ".apk" else ".apks",
+            )
+        val tmp = File.createTempFile(".export", ".part", target.parentFile)
+        try {
+            if (splits.isEmpty())
+                File(app.sourceDir).inputStream().use { src ->
+                    tmp.outputStream().use { src.copyTo(it) }
+                }
+            else
+                java.util.zip.ZipOutputStream(tmp.outputStream()).use { zip ->
+                    (listOf(app.sourceDir) + splits).forEach { p ->
+                        zip.putNextEntry(java.util.zip.ZipEntry(File(p).name))
+                        File(p).inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+            java.nio.file.Files.move(tmp.toPath(), target.toPath())
+            return "Exported to " + target.path
+        } finally {
+            tmp.delete()
+        }
+    }
+
     private fun pretty(n: Long) = Formatter.formatShortFileSize(this, n)
 
     private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
@@ -135,15 +158,23 @@ class MainActivity : ComponentActivity() {
                 val i =
                     if (share)
                         Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u)
-                    else Intent(Intent.ACTION_VIEW).setDataAndType(u, mime)
+                    else
+                        Intent(this, Viewer::class.java)
+                            .setAction(Intent.ACTION_VIEW)
+                            .setDataAndType(u, mime)
                 startActivity(
-                    Intent.createChooser(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
+                    if (share)
+                        Intent.createChooser(
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                            null,
+                        )
+                    else i
                 )
             }
             .onFailure { message(it.message.orEmpty()) }
     }
 
-    @OptIn(ExperimentalFoundationApi::class)
+    @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
     @Composable
     private fun Browser(settings: Preferences) {
         val scope = rememberCoroutineScope()
@@ -151,6 +182,13 @@ class MainActivity : ComponentActivity() {
         val queue by remember { jobs.observe() }.collectAsState(emptyList())
         val active by CopyEngineService.status.collectAsState()
         val refresh by CopyEngineService.refresh.collectAsState()
+        var category by rememberSaveable { mutableIntStateOf(-1) }
+        var more by rememberSaveable { mutableStateOf(false) }
+        var search by rememberSaveable { mutableStateOf(false) }
+        var picker by rememberSaveable { mutableStateOf(false) }
+        var grid by rememberSaveable { mutableStateOf(false) }
+        var appRoot by rememberSaveable { mutableStateOf("") }
+        var appTitle by rememberSaveable { mutableStateOf("") }
         var tab by rememberSaveable { mutableIntStateOf(0) }
         var path by rememberSaveable { mutableStateOf("") }
         var query by rememberSaveable { mutableStateOf("") }
@@ -178,6 +216,9 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(Unit) { onDispose { bridge.close() } }
         val restricted = bridge.handles(path)
         fun go(p: String) {
+            search = false
+            category = -1
+            picker = false
             path = p
             tab = 0
             query = ""
@@ -188,14 +229,27 @@ class MainActivity : ComponentActivity() {
             when {
                 selection.isNotEmpty() -> selection = emptySet()
                 query.isNotEmpty() -> query = ""
+                picker -> picker = false
+                search || category >= 0 -> {
+                    search = false
+                    category = -1
+                }
+                tab >= 4 -> tab = 3
                 tab != 0 -> go(path)
+                path == appRoot && path != "" -> {
+                    go("")
+                    tab = 1
+                    appRoot = ""
+                }
                 path.isNotEmpty() ->
                     go(if (root == null || path == root.path) "" else File(path).parent.orEmpty())
                 else -> pin = ""
             }
         }
         BackHandler(
-            tab != 0 ||
+            search ||
+                category >= 0 ||
+                tab != 0 ||
                 path.isNotEmpty() ||
                 selection.isNotEmpty() ||
                 query.isNotEmpty() ||
@@ -240,6 +294,7 @@ class MainActivity : ComponentActivity() {
                                 it,
                                 v.getDescription(this@MainActivity),
                                 pretty(it.usableSpace) + " free of " + pretty(it.totalSpace),
+                                1f - it.usableSpace.toFloat() / it.totalSpace.coerceAtLeast(1),
                             )
                         }
                     }
@@ -274,8 +329,9 @@ class MainActivity : ComponentActivity() {
                                                 last = now
                                                 val partial =
                                                     collected.filter {
-                                                        includeHidden ||
-                                                            !File(it.path).name.startsWith(".")
+                                                        File(it.path).name != ".PixFilesTrash" &&
+                                                            (includeHidden ||
+                                                                !File(it.path).name.startsWith("."))
                                                     }
                                                 owner.launch(Dispatchers.Main) {
                                                     publishPartial(partial)
@@ -287,7 +343,10 @@ class MainActivity : ComponentActivity() {
                                 collected
                             }
                         val result =
-                            all.filter { hidden || !File(it.path).name.startsWith(".") }
+                            all.filter {
+                                    File(it.path).name != ".PixFilesTrash" &&
+                                        (hidden || !File(it.path).name.startsWith("."))
+                                }
                                 .sortedWith(
                                     compareByDescending<Entry> { it.folder }
                                         .thenByDescending {
@@ -314,401 +373,887 @@ class MainActivity : ComponentActivity() {
                 engine.close()
             }
         }
-        LaunchedEffect(tab, system, revision) {
+        LaunchedEffect(tab, system, revision, picker) {
             if (tab == 1)
                 apps =
                     withContext(Dispatchers.IO) {
                         packageManager
                             .getInstalledApplications(0)
-                            .filter { system || it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+                            .filter {
+                                !picker || system || it.flags and ApplicationInfo.FLAG_SYSTEM == 0
+                            }
                             .map { App(it, it.loadLabel(packageManager).toString()) }
                             .sortedBy { it.label.lowercase() }
                     }
         }
+        val sizes by
+            produceState(initialValue = mapOf<String, Long>(), path, entries, busy) {
+                value = emptyMap()
+                if (path.isNotBlank() && path == appRoot && !busy) {
+                    val engine = Engine()
+                    val snapshot = entries
+                    val compute =
+                        launch(Dispatchers.IO) {
+                            val found = mutableMapOf<String, Long>()
+                            for (e in snapshot) {
+                                ensureActive()
+                                val bytes =
+                                    if (e.folder)
+                                        runCatching { engine.size(e.path) }.getOrNull() ?: continue
+                                    else e.size
+                                found[e.path] = bytes
+                                withContext(Dispatchers.Main) { value = found.toMap() }
+                            }
+                        }
+                    try {
+                        compute.join()
+                    } finally {
+                        engine.cancel()
+                        engine.close()
+                    }
+                }
+            }
         val visible =
             remember(entries, query) { entries.filter { File(it.path).name.contains(query, true) } }
-        Scaffold(
-            topBar = {
-                Column(Modifier.statusBarsPadding().padding(horizontal = 16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (tab == 0 && path != "")
-                            TextButton(onClick = { back() }) { Text("‹ Back") }
-                        Text(
-                            listOf("Files", "Apps", "Transfers", "Settings")[tab],
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.headlineMedium,
-                        )
-                        if (tab == 0 && path != "" && !restricted)
-                            TextButton(
-                                onClick = {
-                                    input = ""
-                                    dialog = "New folder"
-                                }
-                            ) {
-                                Text("+ Folder")
-                            }
-                        if (tab == 1)
-                            TextButton(onClick = { system = !system }) {
-                                Text(if (system) "Hide system" else "Show system")
-                            }
+        val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+        val selectedApps = settings[appIds].orEmpty()
+        val journal = remember { Journal(this) }
+        val history by
+            produceState(initialValue = listOf<Pair<String, UndoItem>>(), revision, refresh) {
+                value = withContext(Dispatchers.IO) { journal.entries() }
+            }
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) { journal.expire(prefs.data.first()[retention] ?: 30) }
+            revision++
+        }
+        var media by remember { mutableStateOf(PhotoIndex()) }
+        var update by remember { mutableStateOf<Upgrade?>(null) }
+        var checking by remember { mutableStateOf(false) }
+        LaunchedEffect(tab, path, category, query, revision, refresh) {
+            if (tab == 0 && path == "") {
+                if (query != "") delay(250)
+                media =
+                    withContext(Dispatchers.IO) {
+                        runCatching { index(this@MainActivity, category, query) }
+                            .getOrDefault(PhotoIndex())
                     }
-                    if (tab == 0 && path != "") {
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            TextButton(onClick = { go("") }) { Text("Storage") }
-                            generateSequence(File(path)) { if (it == root) null else it.parentFile }
-                                .toList()
-                                .asReversed()
-                                .filter { root != null }
-                                .forEach { f ->
-                                    TextButton(onClick = { go(f.path) }) {
-                                        Text("› " + if (f == root) "Root" else f.name)
-                                    }
-                                }
-                        }
+            }
+        }
+        fun switch(i: Int) {
+            if (i == 0 && tab == 0) go("")
+            tab = i
+            query = ""
+            selection = emptySet()
+            picker = false
+            search = false
+            category = -1
+        }
+        fun appOpen(app: App, long: Boolean) {
+            val id = app.info.packageName
+            scope.launch {
+                val dirs =
+                    withContext(Dispatchers.IO) {
+                        val pinPath = settings[stringPreferencesKey(id)]
+                        val primaryDirs = resolve(primary, id, pinPath)
+                        if (long)
+                            (primaryDirs +
+                                    resolve(primary, id, null) +
+                                    volumes
+                                        .filter { it.dir != primary }
+                                        .flatMap { resolve(it.dir, id, null) })
+                                .distinct()
+                        else primaryDirs
                     }
-                    if (tab == 1 || tab == 0 && path != "")
-                        OutlinedTextField(
-                            query,
-                            { query = it },
-                            Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            placeholder = {
-                                Text(if (tab == 0) "Search this folder" else "Search apps")
-                            },
-                        )
-                    if (tab == 0 && path != "")
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            TextButton(onClick = { sort = (sort + 1) % 3 }) {
-                                Text("Sort · " + listOf("Name", "Size", "Date")[sort])
-                            }
-                            TextButton(onClick = { hidden = !hidden }) {
-                                Text(if (hidden) "Hide dotfiles" else "Show hidden")
-                            }
-                            if (!restricted)
-                                TextButton(
-                                    onClick = { selection = visible.map { it.path }.toSet() }
-                                ) {
-                                    Text("Select all")
-                                }
-                        }
+                pkg = id
+                choices = dirs
+                if (long) dialog = "App"
+                else if (dirs.isEmpty())
+                    message("No accessible media found. Long-press to associate a folder.")
+                else {
+                    go(dirs.first().path)
+                    appRoot = path
+                    appTitle = app.label
                 }
-            },
-            bottomBar = {
-                Column(Modifier.navigationBarsPadding()) {
-                    if (tab == 0) {
-                        if (selection.isNotEmpty())
-                            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                TextButton(onClick = { selection = emptySet() }) {
-                                    Text("× ${selection.size}")
+            }
+        }
+        Row(Modifier.fillMaxSize().safeDrawingPadding()) {
+            if (wide)
+                Column(
+                    Modifier.width(230.dp).padding(18.dp).verticalScroll(rememberScrollState())
+                ) {
+                    Heading("PixFiles", size = 32)
+                    listOf("Browse", "Apps", "Transfers", "Settings").forEachIndexed { i, t ->
+                        TextButton(onClick = { switch(i) }) { Text(t) }
+                    }
+                    volumes.forEachIndexed { i, v ->
+                        Drive(v, i, Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                            go(v.dir.path)
+                        }
+                    }
+                }
+            Scaffold(
+                Modifier.weight(1f),
+                contentWindowInsets = WindowInsets(0),
+                topBar = {
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        val explorer = tab == 0 && path != ""
+                        val home = tab == 0 && !explorer && category == -1 && !search
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (explorer || tab >= 3 || picker || tab == 0 && !home)
+                                Tool("arrow_back", "Back") { back() }
+                            val title =
+                                when {
+                                    selection.isNotEmpty() -> "${selection.size} selected"
+                                    picker -> "Add apps"
+                                    tab == 1 -> "Apps"
+                                    tab == 2 -> "Transfers"
+                                    tab == 3 -> "Settings"
+                                    tab == 4 -> "Permissions"
+                                    tab == 5 -> "Undo & recycle bin"
+                                    category >= 0 -> categories[category]
+                                    search && !explorer -> "Search"
+                                    explorer ->
+                                        if (path == appRoot) appTitle
+                                        else
+                                            volumes.find { it.dir.path == path }?.title
+                                                ?: File(path).name
+                                    else -> "PixFiles"
                                 }
-                                listOf("Copy", "Move").forEach { label ->
-                                    TextButton(
-                                        onClick = {
-                                            move = label == "Move"
-                                            clip = selection.toList()
-                                            selection = emptySet()
+                            Heading(
+                                title,
+                                Modifier.weight(1f),
+                                if (explorer || selection.isNotEmpty() || tab >= 4) 20
+                                else if (home) 39 else 34,
+                            )
+                            if (explorer) {
+                                Tool("search", "Search") {
+                                    search = !search
+                                    query = ""
+                                }
+                                if (!restricted)
+                                    Tool("create_new_folder", "New folder") {
+                                        input = ""
+                                        dialog = "New folder"
+                                    }
+                            }
+                            if (tab == 1)
+                                Tool(
+                                    if (picker) "check" else "add",
+                                    if (picker) "Done" else "Add apps",
+                                ) {
+                                    picker = !picker
+                                    query = ""
+                                }
+                            if (tab < 3 && !explorer) Tool("settings", "Settings") { switch(3) }
+                        }
+                        if (explorer) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceContainer)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = { go("") }) { Text("Storage") }
+                                generateSequence(File(path)) {
+                                        if (it == root) null else it.parentFile
+                                    }
+                                    .toList()
+                                    .asReversed()
+                                    .filter { root != null }
+                                    .forEach { f ->
+                                        Glyph("chevron_right", colors.onSurfaceVariant, 16)
+                                        TextButton(onClick = { go(f.path) }) {
+                                            Text(
+                                                if (f == root) "Internal / USB" else f.name,
+                                                color =
+                                                    if (f.path == path) colors.primary
+                                                    else colors.onSurfaceVariant,
+                                            )
                                         }
+                                    }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { sort = (sort + 1) % 3 }) {
+                                    Glyph("sort", colors.primary, 20)
+                                    Text("  " + listOf("Name", "Size", "Date modified")[sort])
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (!restricted)
+                                    Tool("select_all", "Select all") {
+                                        selection = visible.map { it.path }.toSet()
+                                    }
+                                Tool(if (grid) "view_list" else "grid_view", "Toggle grid") {
+                                    grid = !grid
+                                }
+                            }
+                        }
+                        if (home || tab == 1 || search || category >= 0)
+                            TextField(
+                                query,
+                                {
+                                    query = it
+                                    if (home) search = true
+                                },
+                                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                                singleLine = true,
+                                shape = CircleShape,
+                                leadingIcon = { Glyph("search") },
+                                placeholder = {
+                                    Text(if (tab == 1) "Search apps" else "Search files")
+                                },
+                                colors =
+                                    TextFieldDefaults.colors(
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                        unfocusedContainerColor = colors.surfaceContainerHigh,
+                                        focusedContainerColor = colors.surfaceContainerHigh,
+                                    ),
+                            )
+                    }
+                },
+                bottomBar = {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (tab == 0) {
+                            if (selection.isNotEmpty())
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    TextButton(onClick = { selection = emptySet() }) {
+                                        Text("× ${selection.size}")
+                                    }
+                                    listOf("Copy", "Move").forEach { label ->
+                                        TextButton(
+                                            onClick = {
+                                                move = label == "Move"
+                                                clip = selection.toList()
+                                                selection = emptySet()
+                                            }
+                                        ) {
+                                            Text(label)
+                                        }
+                                    }
+                                    if (selection.size == 1) {
+                                        val f = File(selection.first())
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    prefs.edit {
+                                                        it[favs] = it[favs].orEmpty() + f.path
+                                                    }
+                                                }
+                                                selection = emptySet()
+                                            }
+                                        ) {
+                                            Text("Favorite")
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                input = f.name
+                                                dialog = "Rename"
+                                            }
+                                        ) {
+                                            Text("Rename")
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                io {
+                                                    Engine().use {
+                                                        f.name +
+                                                            " · " +
+                                                            pretty(it.size(f.path)) +
+                                                            " · " +
+                                                            java.util.Date(f.lastModified())
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text("Details")
+                                        }
+                                        TextButton(onClick = { openFile(f, true) }) {
+                                            Text("Share")
+                                        }
+                                    }
+                                    TextButton(onClick = { dialog = "Delete" }) { Text("Delete") }
+                                }
+                            else if (pin != "")
+                                Row {
+                                    Button(
+                                        enabled = path != "" && !restricted,
+                                        onClick = {
+                                            val key = stringPreferencesKey(pin)
+                                            val target = path
+                                            scope.launch { prefs.edit { it[key] = target } }
+                                            pin = ""
+                                            tab = 1
+                                        },
                                     ) {
-                                        Text(label)
+                                        Text("Pin this folder")
+                                    }
+                                    TextButton(onClick = { pin = "" }) { Text("Cancel") }
+                                }
+                            else if (clip.isNotEmpty())
+                                Row {
+                                    Button(
+                                        enabled = path != "" && !restricted,
+                                        onClick = {
+                                            val dest = path
+                                            val sources = clip
+                                            scope.launch {
+                                                val conflict =
+                                                    withContext(Dispatchers.IO) {
+                                                        sources.any {
+                                                            File(dest, File(it).name).exists()
+                                                        }
+                                                    }
+                                                if (path == dest && sources == clip) {
+                                                    if (conflict) dialog = "Paste"
+                                                    else enqueue(Conflict.SKIP)
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text(if (move) "Move here" else "Copy here")
+                                    }
+                                    TextButton(onClick = { clip = emptyList() }) { Text("Cancel") }
+                                }
+                        }
+                        active?.let { s ->
+                            Surface(
+                                onClick = { expanded = true },
+                                shape = CircleShape,
+                                color = colors.primaryContainer,
+                                modifier = Modifier.padding(6.dp),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        progress = { s.fraction },
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    Text(
+                                        "  " +
+                                            s.info.substringBefore(" ·").ifEmpty { s.title } +
+                                            "   " +
+                                            (s.fraction * 100).toInt() +
+                                            "%  "
+                                    )
+                                    Glyph("expand_less")
+                                }
+                            }
+                            if (expanded)
+                                ModalBottomSheet(onDismissRequest = { expanded = false }) {
+                                    Column(Modifier.padding(24.dp)) {
+                                        Heading(s.title)
+                                        Heading(s.info.substringBefore(" ·"), size = 34)
+                                        Text(s.file)
+                                        LinearProgressIndicator(
+                                            progress = { s.fraction },
+                                            modifier =
+                                                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                        )
+                                        Sub(s.info)
+                                        RateChart(s.samples)
+                                        Text(queue.find { it.id == s.id }?.dest.orEmpty())
+                                        Row {
+                                            TextButton(
+                                                onClick = {
+                                                    CopyEngineService.stopBatch(false)
+                                                    expanded = false
+                                                }
+                                            ) {
+                                                Text("Cancel")
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    CopyEngineService.stopBatch(true)
+                                                    expanded = false
+                                                }
+                                            ) {
+                                                Text("Pause after item")
+                                            }
+                                        }
                                     }
                                 }
-                                if (selection.size == 1) {
-                                    val f = File(selection.first())
-                                    TextButton(
-                                        onClick = {
-                                            input = f.name
-                                            dialog = "Rename"
+                        }
+                        if (!wide && selection.isEmpty() && clip.isEmpty() && pin == "" && tab < 3)
+                            Dock(tab, ::switch)
+                    }
+                },
+            ) { padding ->
+                val body = Modifier.padding(padding).fillMaxSize().padding(horizontal = 20.dp)
+                when (tab) {
+                    0 ->
+                        if (path == "")
+                            LazyColumn(body, contentPadding = PaddingValues(bottom = 16.dp)) {
+                                val browsing = category < 0 && !search
+                                if (browsing) {
+                                    item {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            volumes.take(2).forEachIndexed { i, v ->
+                                                Drive(v, i, Modifier.weight(1f)) { go(v.dir.path) }
+                                            }
                                         }
-                                    ) {
-                                        Text("Rename")
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            io {
-                                                Engine().use {
-                                                    f.name +
-                                                        " · " +
-                                                        pretty(it.size(f.path)) +
-                                                        " · " +
-                                                        java.util.Date(f.lastModified())
+                                    items(volumes.drop(2)) { v ->
+                                        Drive(v, 1, Modifier.fillMaxWidth()) { go(v.dir.path) }
+                                    }
+                                    item {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Heading(
+                                                "Categories",
+                                                Modifier.weight(1f).padding(vertical = 18.dp),
+                                            )
+                                            TextButton(onClick = { more = !more }) {
+                                                Text(if (more) "Less" else "See all  ›")
+                                            }
+                                        }
+                                    }
+                                    items(categories.indices.take(if (more) 7 else 4).chunked(2)) {
+                                        pair ->
+                                        Row(
+                                            Modifier.padding(bottom = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            pair.forEach { i ->
+                                                Row(
+                                                    Modifier.weight(1f)
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .background(colors.surfaceContainerHigh)
+                                                        .clickable { category = i }
+                                                        .padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Box(
+                                                        Modifier.size(38.dp)
+                                                            .background(
+                                                                Color(shades[i]).copy(.18f),
+                                                                RoundedCornerShape(12.dp),
+                                                            ),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Glyph(kinds[i], Color(shades[i]))
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Column {
+                                                        Heading(categories[i], size = 15)
+                                                        Sub("${media.counts[i]} files")
+                                                    }
                                                 }
                                             }
                                         }
-                                    ) {
-                                        Text("Details")
                                     }
-                                    TextButton(onClick = { openFile(f, true) }) { Text("Share") }
+                                    item {
+                                        Heading("Recent files", Modifier.padding(vertical = 12.dp))
+                                    }
                                 }
-                                TextButton(onClick = { dialog = "Delete" }) { Text("Delete") }
-                            }
-                        else if (pin != "")
-                            Row {
-                                Button(
-                                    enabled = path != "" && !restricted,
-                                    onClick = {
-                                        val key = stringPreferencesKey(pin)
-                                        val target = path
-                                        scope.launch { prefs.edit { it[key] = target } }
-                                        pin = ""
-                                        tab = 1
-                                    },
-                                ) {
-                                    Text("Pin this folder")
+                                val list = if (browsing) media.recent else media.matches
+                                if (list.isEmpty()) item { Sub("No matching indexed files") }
+                                items(list) { f ->
+                                    FileTile(
+                                        f,
+                                        false,
+                                        f.parentFile?.name.orEmpty(),
+                                        hold = {
+                                            go(f.parent.orEmpty())
+                                            selection = setOf(f.path)
+                                        },
+                                    ) {
+                                        openFile(f, false)
+                                    }
                                 }
-                                TextButton(onClick = { pin = "" }) { Text("Cancel") }
-                            }
-                        else if (clip.isNotEmpty())
-                            Row {
-                                Button(
-                                    enabled = path != "" && !restricted,
-                                    onClick = { dialog = "Paste" },
-                                ) {
-                                    Text(if (move) "Move here" else "Copy here")
-                                }
-                                TextButton(onClick = { clip = emptyList() }) { Text("Cancel") }
-                            }
-                    }
-                    active?.let { s ->
-                        ElevatedCard(
-                            onClick = { expanded = !expanded },
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        ) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text(s.title + "  " + s.info)
-                                LinearProgressIndicator(
-                                    progress = { s.fraction },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                if (expanded) {
-                                    Text(s.file)
-                                    Text(queue.find { it.id == s.id }?.dest.orEmpty())
-                                    Row {
-                                        TextButton(
-                                            onClick = { CopyEngineService.stopBatch(true) }
+                                if (browsing) {
+                                    item {
+                                        Heading("Favorites", Modifier.padding(vertical = 12.dp))
+                                    }
+                                    items(settings[favs].orEmpty().sorted()) { p ->
+                                        val folder by
+                                            produceState(true, p) {
+                                                value =
+                                                    withContext(Dispatchers.IO) {
+                                                        File(p).isDirectory
+                                                    }
+                                            }
+                                        FileTile(
+                                            File(p),
+                                            folder,
+                                            p,
+                                            hold = {
+                                                scope.launch {
+                                                    prefs.edit { it[favs] = it[favs].orEmpty() - p }
+                                                }
+                                            },
                                         ) {
-                                            Text("Pause after item")
+                                            if (folder) go(p) else openFile(File(p), false)
                                         }
+                                    }
+                                    item {
+                                        TextButton(onClick = { switch(5) }) {
+                                            Text("Undo & recycle bin")
+                                        }
+                                        UsbPanel(active == null)
+                                    }
+                                }
+                            }
+                        else
+                            key(path, grid) {
+                                LazyVerticalGrid(
+                                    if (grid) GridCells.Adaptive(106.dp) else GridCells.Fixed(1),
+                                    body,
+                                ) {
+                                    if (sizes.isNotEmpty() && !grid)
+                                        item {
+                                            Sub(
+                                                "Accessible storage · " + pretty(sizes.values.sum())
+                                            )
+                                        }
+                                    if (busy) item { LinearProgressIndicator() }
+                                    if (problem != "")
+                                        item {
+                                            Column {
+                                                Text(problem)
+                                                if (restricted)
+                                                    Button(onClick = { bridge.connect() }) {
+                                                        Text("Connect Shizuku")
+                                                    }
+                                            }
+                                        }
+                                    if (!busy && problem == "" && visible.isEmpty())
+                                        item { Sub("No entries") }
+                                    items(visible, key = { it.path }) { e ->
+                                        val f = File(e.path)
+                                        fun toggle() {
+                                            selection =
+                                                if (e.path in selection) selection - e.path
+                                                else selection + e.path
+                                        }
+                                        val desc =
+                                            if (e.folder && e.path in sizes)
+                                                pretty(sizes.getValue(e.path))
+                                            else if (grid)
+                                                if (e.folder) "Folder" else pretty(e.size)
+                                            else
+                                                (if (e.folder) "Folder" else pretty(e.size)) +
+                                                    " · " +
+                                                    android.text.format.DateFormat.format(
+                                                        "d MMM yyyy",
+                                                        e.modified,
+                                                    )
+                                        FileTile(
+                                            f,
+                                            e.folder,
+                                            desc,
+                                            e.path in selection,
+                                            grid,
+                                            hold = {
+                                                if (!restricted) toggle()
+                                                else if (!e.folder) {
+                                                    input = e.path
+                                                    dialog = "Export"
+                                                }
+                                            },
+                                        ) {
+                                            when {
+                                                selection.isNotEmpty() -> toggle()
+                                                e.folder -> go(e.path)
+                                                restricted -> {
+                                                    input = e.path
+                                                    dialog = "Export"
+                                                }
+                                                else -> openFile(f, false)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                    1 ->
+                        Column(body) {
+                            if (picker)
+                                FilterChip(
+                                    selected = system,
+                                    onClick = { system = !system },
+                                    label = { Text("Include system apps") },
+                                )
+                            if (!picker && selectedApps.isEmpty())
+                                Button(onClick = { picker = true }) {
+                                    Text("+ Add your favorite apps")
+                                }
+                            LazyVerticalGrid(GridCells.Adaptive(84.dp), Modifier.fillMaxSize()) {
+                                items(
+                                    apps.filter {
+                                        (picker || it.info.packageName in selectedApps) &&
+                                            it.label.contains(query, true)
+                                    },
+                                    key = { it.info.packageName },
+                                ) { app ->
+                                    val id = app.info.packageName
+                                    val icon by
+                                        produceState<android.graphics.drawable.Drawable?>(
+                                            null,
+                                            id,
+                                        ) {
+                                            value =
+                                                withContext(Dispatchers.IO) {
+                                                    app.info.loadIcon(packageManager)
+                                                }
+                                        }
+                                    Column(
+                                        Modifier.combinedClickable(
+                                                onLongClick = { appOpen(app, true) },
+                                                onClick = {
+                                                    if (picker)
+                                                        scope.launch {
+                                                            prefs.edit {
+                                                                val set = it[appIds].orEmpty()
+                                                                it[appIds] =
+                                                                    if (id in set) set - id
+                                                                    else set + id
+                                                            }
+                                                        }
+                                                    else appOpen(app, false)
+                                                },
+                                            )
+                                            .padding(vertical = 14.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        AsyncImage(icon, null, Modifier.size(50.dp))
+                                        Sub(
+                                            (if (picker && id in selectedApps) "✓ " else "") +
+                                                app.label
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    2 ->
+                        LazyColumn(body) {
+                            item {
+                                TextButton(onClick = { scope.launch { jobs.clear() } }) {
+                                    Text("Clear finished")
+                                }
+                            }
+                            items(queue, key = { it.id }) { b ->
+                                Text(
+                                    "#${b.id} · ${b.state} · ${b.next}/${b.paths().size}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(b.dest)
+                                Text(b.detail)
+                                Row {
+                                    if (b.state == "Queued")
                                         TextButton(
-                                            onClick = { CopyEngineService.stopBatch(false) }
+                                            onClick = { scope.launch { jobs.prioritize(b.id) } }
+                                        ) {
+                                            Text("Move first")
+                                        }
+                                    if (
+                                        b.state in
+                                            listOf("Failed", "Interrupted", "Paused", "Queued")
+                                    )
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    jobs.change(b.id, "Queued")
+                                                    CopyEngineService.start(this@MainActivity)
+                                                }
+                                            }
+                                        ) {
+                                            Text("Resume")
+                                        }
+                                    if (b.state == "Queued" || b.state == "Paused")
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch { jobs.change(b.id, "Cancelled") }
+                                            }
                                         ) {
                                             Text("Cancel")
                                         }
-                                    }
                                 }
+                                HorizontalDivider()
                             }
                         }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        listOf("Files", "Apps", "Queue", "Settings").forEachIndexed { i, label ->
-                            TextButton(
-                                onClick = {
-                                    tab = i
-                                    selection = emptySet()
-                                    query = ""
-                                }
-                            ) {
-                                Text(
-                                    label,
-                                    color =
-                                        if (tab == i) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-        ) { padding ->
-            val body = Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)
-            when (tab) {
-                0 ->
-                    if (path == "")
+                    4 ->
                         Column(body.verticalScroll(rememberScrollState())) {
-                            Text(
-                                "Storage",
-                                Modifier.padding(vertical = 16.dp),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            volumes.forEach { v ->
-                                ElevatedCard(
-                                    onClick = { go(v.dir.path) },
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                ) {
-                                    Column(Modifier.padding(20.dp)) {
-                                        Text(v.title, style = MaterialTheme.typography.titleLarge)
-                                        Text(v.detail)
-                                    }
-                                }
-                            }
-                            UsbPanel(active == null)
-                        }
-                    else
-                        key(path) {
-                            LazyColumn(body) {
-                                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                                else if (problem != "")
-                                    item {
-                                        Text(problem)
-                                        if (restricted)
-                                            Button(onClick = { bridge.connect() }) {
-                                                Text("Connect Shizuku")
-                                            }
-                                    }
-                                else if (visible.isEmpty()) item { Text("No entries") }
-                                items(visible, key = { it.path }) { e ->
-                                    val f = File(e.path)
-                                    fun toggle() {
-                                        selection =
-                                            if (e.path in selection) selection - e.path
-                                            else selection + e.path
-                                    }
+                            listOf(
+                                    Triple(
+                                        "All files access",
+                                        Environment.isExternalStorageManager(),
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    ),
+                                    Triple(
+                                        "Transfer notifications",
+                                        getSystemService(
+                                                android.app.NotificationManager::class.java
+                                            )
+                                            .areNotificationsEnabled(),
+                                        Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                                    ),
+                                    Triple(
+                                        "Install updates",
+                                        packageManager.canRequestPackageInstalls(),
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    ),
+                                )
+                                .forEach { (label, allowed, screen) ->
                                     ListItem(
-                                        headlineContent = {
-                                            Text(
-                                                f.name,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        leadingContent = {
-                                            Text(
-                                                if (e.path in selection) "✓"
-                                                else if (e.folder) "▸" else "·",
-                                                style = MaterialTheme.typography.headlineSmall,
-                                            )
-                                        },
+                                        headlineContent = { Text(label) },
                                         supportingContent = {
-                                            Text(
-                                                (if (e.folder) "Folder" else pretty(e.size)) +
-                                                    " · " +
-                                                    java.text.DateFormat.getDateInstance()
-                                                        .format(java.util.Date(e.modified))
-                                            )
+                                            Sub(if (allowed) "Allowed" else "Not granted")
                                         },
-                                        modifier =
-                                            Modifier.combinedClickable(
-                                                onLongClick = { if (!restricted) toggle() },
-                                                onClick = {
-                                                    when {
-                                                        selection.isNotEmpty() -> toggle()
-                                                        e.folder -> go(e.path)
-                                                        restricted -> dialog = "Export"
-                                                        else -> openFile(f, false)
+                                        trailingContent = {
+                                            Tool("open_in_new", "Manage $label") {
+                                                runCatching {
+                                                        startActivity(
+                                                            if (
+                                                                screen ==
+                                                                    Settings
+                                                                        .ACTION_APP_NOTIFICATION_SETTINGS
+                                                            )
+                                                                Intent(screen)
+                                                                    .putExtra(
+                                                                        Settings.EXTRA_APP_PACKAGE,
+                                                                        packageName,
+                                                                    )
+                                                            else
+                                                                Intent(
+                                                                    screen,
+                                                                    Uri.parse(
+                                                                        "package:$packageName"
+                                                                    ),
+                                                                )
+                                                        )
                                                     }
-                                                    if (restricted && !e.folder) input = e.path
-                                                },
-                                            ),
-                                    )
-                                }
-                            }
-                        }
-                1 ->
-                    LazyVerticalGrid(GridCells.Adaptive(88.dp), body) {
-                        items(
-                            apps.filter { it.label.contains(query, true) },
-                            key = { it.info.packageName },
-                        ) { app ->
-                            val id = app.info.packageName
-                            val icon by
-                                produceState<android.graphics.drawable.Drawable?>(null, id) {
-                                    value =
-                                        withContext(Dispatchers.IO) {
-                                            app.info.loadIcon(packageManager)
-                                        }
-                                }
-                            Column(
-                                Modifier.combinedClickable(
-                                        onLongClick = {
-                                            choices = emptyList()
-                                            pkg = id
-                                            dialog = "App"
-                                        },
-                                        onClick = {
-                                            pkg = id
-                                            scope.launch {
-                                                val pinned = settings[stringPreferencesKey(id)]
-                                                choices =
-                                                    withContext(Dispatchers.IO) {
-                                                        resolve(primary, id, pinned)
-                                                    }
-                                                if (choices.size == 1) go(choices.first().path)
-                                                else dialog = "App"
+                                                    .onFailure { message("Open system settings") }
                                             }
                                         },
                                     )
-                                    .padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                AsyncImage(icon, null, Modifier.size(48.dp))
-                                Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                                }
+                            Text(bridge.state)
+                            Button(onClick = { bridge.connect() }) { Text("Connect Shizuku") }
                         }
-                    }
-                2 ->
-                    LazyColumn(body) {
-                        item {
-                            TextButton(onClick = { scope.launch { jobs.clear() } }) {
-                                Text("Clear finished")
-                            }
-                        }
-                        items(queue, key = { it.id }) { b ->
-                            Text(
-                                "#${b.id} · ${b.state} · ${b.next}/${b.paths().size}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(b.dest)
-                            Text(b.detail)
-                            Row {
-                                if (b.state == "Queued")
-                                    TextButton(
-                                        onClick = { scope.launch { jobs.prioritize(b.id) } }
-                                    ) {
-                                        Text("Move first")
-                                    }
-                                if (b.state in listOf("Failed", "Interrupted", "Paused", "Queued"))
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                jobs.change(b.id, "Queued")
-                                                CopyEngineService.start(this@MainActivity)
-                                            }
-                                        }
-                                    ) {
-                                        Text("Resume")
-                                    }
-                                if (b.state == "Queued" || b.state == "Paused")
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch { jobs.change(b.id, "Cancelled") }
-                                        }
-                                    ) {
-                                        Text("Cancel")
-                                    }
-                            }
-                            HorizontalDivider()
-                        }
-                    }
-                else ->
-                    Column(body) {
-                        listOf("True black" to darkKey, "Verify file contents" to checkKey)
-                            .forEach { (label, k) ->
+                    5 ->
+                        LazyColumn(body) {
+                            if (history.isEmpty()) item { Text("Nothing to restore") }
+                            items(history, key = { it.first }) { (key, item) ->
                                 ListItem(
-                                    headlineContent = { Text(label) },
+                                    headlineContent = { Text(item.original.name) },
+                                    supportingContent = { Sub(item.original.parent.orEmpty()) },
                                     trailingContent = {
-                                        Switch(
-                                            settings[k] == true,
-                                            { v -> scope.launch { prefs.edit { it[k] = v } } },
-                                        )
+                                        TextButton(
+                                            onClick = {
+                                                io {
+                                                    journal.restore(key, item)
+                                                    "Restored"
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (item.trash) "Restore" else "Undo")
+                                        }
                                     },
                                 )
                             }
-                        Text(bridge.state)
-                        Button(onClick = { bridge.connect() }) { Text("Connect Shizuku") }
-                        Text(
-                            "Long-press an app to pin a folder or browse its Android/data and obb locations.",
-                            Modifier.padding(vertical = 16.dp),
-                        )
-                    }
+                        }
+                    else ->
+                        Column(body.verticalScroll(rememberScrollState())) {
+                            Heading("Appearance")
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                listOf("System", "Light", "Dark", "OLED").forEach { mode ->
+                                    FilterChip(
+                                        selected = (settings[themeKey] ?: "System") == mode,
+                                        onClick = {
+                                            scope.launch { prefs.edit { it[themeKey] = mode } }
+                                        },
+                                        label = { Text(mode) },
+                                    )
+                                }
+                            }
+                            ListItem(
+                                headlineContent = { Text("Show hidden files") },
+                                trailingContent = { Switch(hidden, { hidden = it }) },
+                            )
+                            ListItem(
+                                headlineContent = { Text("Verify copied files") },
+                                trailingContent = {
+                                    Switch(
+                                        settings[checkKey] == true,
+                                        { v -> scope.launch { prefs.edit { it[checkKey] = v } } },
+                                    )
+                                },
+                            )
+                            TextButton(onClick = { switch(4) }) { Text("Storage & permissions") }
+                            TextButton(onClick = { switch(5) }) { Text("Undo & recycle bin") }
+                            Sub("Keep deleted files for")
+                            Row {
+                                listOf(7, 30, 90, 0).forEach { days ->
+                                    FilterChip(
+                                        selected = (settings[retention] ?: 30) == days,
+                                        onClick = {
+                                            scope.launch { prefs.edit { it[retention] = days } }
+                                        },
+                                        label = { Text(if (days == 0) "Forever" else "$days days") },
+                                    )
+                                }
+                            }
+                            Heading("PixFiles 0.2", Modifier.padding(top = 24.dp))
+                            Button(
+                                enabled = !checking,
+                                onClick = {
+                                    scope.launch {
+                                        checking = true
+                                        runCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    checkUpdate(this@MainActivity)
+                                                }
+                                            }
+                                            .onSuccess {
+                                                update = it
+                                                if (it == null)
+                                                    message("No newer stable APK available")
+                                            }
+                                            .onFailure {
+                                                message("Could not check GitHub releases")
+                                            }
+                                        checking = false
+                                    }
+                                },
+                            ) {
+                                Text(if (checking) "Please wait…" else "Check GitHub for updates")
+                            }
+                            update?.let { candidate ->
+                                Button(
+                                    enabled = !checking,
+                                    onClick = {
+                                        scope.launch {
+                                            checking = true
+                                            runCatching {
+                                                    val intent =
+                                                        withContext(Dispatchers.IO) {
+                                                            fetchUpdate(
+                                                                this@MainActivity,
+                                                                candidate,
+                                                            )
+                                                        }
+                                                    startActivity(intent)
+                                                }
+                                                .onFailure { message(it.message.orEmpty()) }
+                                            checking = false
+                                        }
+                                    },
+                                ) {
+                                    Text("Download & install " + candidate.version)
+                                }
+                            }
+                        }
+                }
             }
         }
         if (dialog != "")
@@ -741,6 +1286,25 @@ class MainActivity : ComponentActivity() {
                                     }
                             }
                             "App" -> {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            prefs.edit { it[appIds] = it[appIds].orEmpty() - pkg }
+                                        }
+                                        dialog = ""
+                                    }
+                                ) {
+                                    Text("Remove from Apps")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val id = pkg
+                                        dialog = ""
+                                        io { exportApk(id) }
+                                    }
+                                ) {
+                                    Text("Export APK")
+                                }
                                 choices.forEach { f ->
                                     TextButton(onClick = { go(f.path) }) { Text(f.path) }
                                 }
@@ -780,9 +1344,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             "Delete" ->
-                                Text(
-                                    "Permanently delete ${selection.size} selected items and their contents?"
-                                )
+                                Text("Move ${selection.size} selected items to the recycle bin?")
                             "Export" -> Text(input)
                             else -> OutlinedTextField(input, { input = it }, singleLine = true)
                         }
@@ -802,8 +1364,7 @@ class MainActivity : ComponentActivity() {
                                 io {
                                     when (action) {
                                         "Export" -> bridge.export(name, File(primary, "Download"))
-                                        "Delete" ->
-                                            targets.forEach { deleteTree(File(it).toPath()) }
+                                        "Delete" -> targets.forEach { journal.recycle(File(it)) }
                                         else -> {
                                             require(
                                                 name.isNotBlank() &&
@@ -816,14 +1377,13 @@ class MainActivity : ComponentActivity() {
                                             }
                                             val dest = File(dir, name)
                                             if (action == "Rename")
-                                                java.nio.file.Files.move(
-                                                    File(targets.single()).toPath(),
-                                                    dest.toPath(),
-                                                )
+                                                journal.rename(File(targets.single()), dest)
                                             else check(dest.mkdir()) { "Cannot create folder" }
                                         }
                                     }
-                                    "Done"
+                                    if (action == "Delete" || action == "Rename")
+                                        "Done · Restore in Undo & recycle bin"
+                                    else "Done"
                                 }
                             }
                         ) {
@@ -832,49 +1392,4 @@ class MainActivity : ComponentActivity() {
                 },
             )
     }
-}
-
-private fun resolve(root: File, id: String, pin: String?): List<File> {
-    if (pin != null && File(pin).isDirectory) return listOf(File(pin))
-    val folders =
-        when (id) {
-            "com.whatsapp" -> listOf("Android/media/com.whatsapp/WhatsApp/Media", "WhatsApp/Media")
-            "org.telegram.messenger" -> listOf("Android/media/$id/Telegram", "Telegram")
-            "com.instagram.android" -> listOf("Pictures/Instagram", "Movies/Instagram")
-            "com.android.chrome",
-            "com.android.providers.downloads.ui" -> listOf("Download")
-            else ->
-                when {
-                    id.contains("camera", true) -> listOf("DCIM/Camera")
-                    id.contains("screenshot", true) ->
-                        listOf("Pictures/Screenshots", "DCIM/Screenshots")
-                    else -> emptyList()
-                }
-        }
-    return (folders + "Android/media/$id").map { File(root, it) }.filter { it.isDirectory }
-}
-
-// Do not follow links while traversing a selected directory.
-private fun deleteTree(path: java.nio.file.Path) {
-    java.nio.file.Files.walkFileTree(
-        path,
-        object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
-            override fun visitFile(
-                file: java.nio.file.Path,
-                attrs: java.nio.file.attribute.BasicFileAttributes,
-            ): java.nio.file.FileVisitResult {
-                java.nio.file.Files.delete(file)
-                return java.nio.file.FileVisitResult.CONTINUE
-            }
-
-            override fun postVisitDirectory(
-                dir: java.nio.file.Path,
-                error: java.io.IOException?,
-            ): java.nio.file.FileVisitResult {
-                if (error != null) throw error
-                java.nio.file.Files.delete(dir)
-                return java.nio.file.FileVisitResult.CONTINUE
-            }
-        },
-    )
 }
