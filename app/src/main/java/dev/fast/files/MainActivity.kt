@@ -200,6 +200,9 @@ class MainActivity : ComponentActivity() {
         var system by rememberSaveable { mutableStateOf(false) }
         var sort by rememberSaveable { mutableIntStateOf(0) }
         var dialog by remember { mutableStateOf("") }
+        var destination by rememberSaveable { mutableStateOf("") }
+        var priorSearch by rememberSaveable { mutableStateOf<String?>(null) }
+        var reveal by rememberSaveable { mutableStateOf("") }
         var choices by remember { mutableStateOf(listOf<File>()) }
         var pin by remember { mutableStateOf("") }
         var pkg by remember { mutableStateOf("") }
@@ -232,6 +235,13 @@ class MainActivity : ComponentActivity() {
         fun back() {
             when {
                 selection.isNotEmpty() -> selection = emptySet()
+                priorSearch != null && path.isNotEmpty() -> {
+                    val previous = priorSearch.orEmpty()
+                    priorSearch = null
+                    go("")
+                    query = previous
+                    search = true
+                }
                 query.isNotEmpty() -> query = ""
                 picker -> picker = false
                 search || category >= 0 -> {
@@ -275,7 +285,7 @@ class MainActivity : ComponentActivity() {
                     dest = path,
                     moving = move,
                     policy = policy.name,
-                    verify = settings[checkKey] == true,
+                    verify = move || settings[checkKey] == true,
                 )
             scope.launch {
                 jobs.add(batch)
@@ -533,6 +543,22 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            if (wide && tab == 0 && destination.isNotBlank() && destination != path) {
+                Column(Modifier.weight(0.7f).padding(12.dp)) {
+                    Text("Destination", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { go(destination) }) { Text(destination) }
+                    val children by produceState(emptyList<File>(), destination, refresh, revision) {
+                        value = withContext(Dispatchers.IO) { File(destination).listFiles().orEmpty().sortedBy { it.name } }
+                    }
+                    LazyColumn {
+                        items(children) { child ->
+                            TextButton(onClick = {
+                                if (child.isDirectory) destination = child.path else openFile(child, false)
+                            }) { Text(child.name) }
+                        }
+                    }
+                }
+            }
             Scaffold(
                 Modifier.weight(1f),
                 contentWindowInsets = WindowInsets(0),
@@ -633,6 +659,15 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        if (explorer && !restricted) {
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                TextButton(onClick = { destination = if (destination == path) "" else path }) {
+                                    Text(if (destination == path) "Unpin destination" else "Pin destination")
+                                }
+                                if (destination != "" && destination != path)
+                                    TextButton(onClick = { go(destination) }) { Text("Go to " + File(destination).name) }
+                            }
+                        }
                         if (home || tab == 1 || search || category >= 0)
                             TextField(
                                 query,
@@ -667,6 +702,14 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                                     TextButton(onClick = { selection = emptySet() }) {
                                         Text("× ${selection.size}")
+                                    }
+                                    if (destination.isNotEmpty() && destination != path) {
+                                        TextButton(onClick = {
+                                            clip = selection.toList()
+                                            move = false
+                                            go(destination)
+                                            dialog = "Paste"
+                                        }) { Text("Copy to " + File(destination).name) }
                                     }
                                     listOf("Copy", "Move").forEach { label ->
                                         TextButton(
@@ -895,6 +938,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     item {
+                                        Modules()
                                         Heading("Recent files", Modifier.padding(vertical = 12.dp))
                                     }
                                 }
@@ -905,13 +949,19 @@ class MainActivity : ComponentActivity() {
                                         f,
                                         false,
                                         f.parentFile?.name.orEmpty(),
+                                        selected = f.path in selection,
                                         hold = {
-                                            go(f.parent.orEmpty())
-                                            selection = setOf(f.path)
+                                            selection = if (f.path in selection) selection - f.path else selection + f.path
                                         },
                                     ) {
-                                        openFile(f, false)
+                                        if (selection.isEmpty()) openFile(f, false)
+                                        else selection = if (f.path in selection) selection - f.path else selection + f.path
                                     }
+                                    if (!browsing) TextButton(onClick = {
+                                        priorSearch = query
+                                        reveal = f.path
+                                        go(f.parent.orEmpty())
+                                    }) { Text("Show in folder") }
                                 }
                                 if (browsing) {
                                     item {
@@ -948,9 +998,20 @@ class MainActivity : ComponentActivity() {
                             }
                         else
                             key(path, grid) {
+                                val gridState = rememberLazyGridState()
+                                LaunchedEffect(reveal, visible, busy) {
+                                    if (!busy && reveal.isNotEmpty()) {
+                                        val i = visible.indexOfFirst { it.path == reveal }
+                                        if (i >= 0) {
+                                            gridState.scrollToItem(i + if (sizes.isNotEmpty() && !grid) 1 else 0)
+                                            delay(1800)
+                                            reveal = ""
+                                        }
+                                    }
+                                }
                                 LazyVerticalGrid(
                                     if (grid) GridCells.Adaptive(106.dp) else GridCells.Fixed(1),
-                                    body,
+                                    body, state = gridState,
                                 ) {
                                     if (sizes.isNotEmpty() && !grid)
                                         item {
@@ -993,7 +1054,7 @@ class MainActivity : ComponentActivity() {
                                         FileTile(
                                             f,
                                             e.folder,
-                                            desc,
+                                            if (e.path == reveal) "Found · $desc" else desc,
                                             e.path in selection,
                                             grid,
                                             hold = {
@@ -1089,7 +1150,28 @@ class MainActivity : ComponentActivity() {
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(b.dest)
-                                Text(b.detail)
+                                Text(b.detail.substringBefore("\n"))
+                                var receipt by remember { mutableStateOf(false) }
+                                TextButton(onClick = { receipt = true }) { Text("Transfer receipt") }
+                                if (receipt) AlertDialog(
+                                    onDismissRequest = { receipt = false },
+                                    title = { Text("Transfer #${b.id}") },
+                                    text = {
+                                        val lines = remember(b.detail) { b.detail.lines().drop(1) }
+                                        LazyColumn {
+                                            item { Text("To " + b.dest + "\n" + b.policy) }
+                                            itemsIndexed(b.paths()) { i, source ->
+                                                val result = when {
+                                                    i < b.next -> lines.getOrNull(i) ?: "Processed"
+                                                    i == b.next && b.state == "Failed" -> b.detail.substringBefore("\n")
+                                                    else -> "Unfinished"
+                                                }
+                                                Text(source + "\n" + result, Modifier.padding(vertical = 8.dp))
+                                            }
+                                        }
+                                    },
+                                    confirmButton = { TextButton(onClick = { receipt = false }) { Text("Close") } }
+                                )
                                 Row {
                                     if (b.state == "Queued")
                                         TextButton(
@@ -1433,5 +1515,27 @@ class MainActivity : ComponentActivity() {
                         }
                 },
             )
+    }
+}
+
+@Composable
+private fun Modules() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) { Text("Optional modules") }
+    if (expanded) {
+        for ((suffix, title) in listOf("storage" to "Storage review", "archives" to "Advanced archives")) {
+            val id = context.packageName + "." + suffix
+            val launch = context.packageManager.getLaunchIntentForPackage(id)
+            val trusted = context.packageManager.checkSignatures(context.packageName, id) ==
+                android.content.pm.PackageManager.SIGNATURE_MATCH
+            TextButton(onClick = {
+                val intent = if (trusted && launch != null) launch else Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/pixelgig/PixFiles/releases"))
+                runCatching { context.startActivity(intent) }.onFailure {
+                    Toast.makeText(context, "No browser available", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text(if (trusted && launch != null) "Open $title" else "Find $title on GitHub") }
+        }
     }
 }

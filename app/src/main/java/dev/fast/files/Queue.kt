@@ -188,7 +188,10 @@ class CopyEngineService : Service() {
 
     private suspend fun execute(batch: Batch, jobs: Jobs) {
         var job = batch.copy(state = "Running")
-        var skipped = batch.detail.substringBefore(" ").toLongOrNull() ?: 0L
+        val receipts = batch.detail.lines().drop(1).filter { it.isNotEmpty() }.take(batch.next).toMutableList()
+        while (receipts.size < batch.next) receipts.add("Processed")
+        var skipped = batch.detail.substringBefore(" ").toLongOrNull()
+            ?: receipts.sumOf { it.substringAfterLast("· ").substringBefore(" ").toLongOrNull() ?: 0L }
         var lastNotification = 0L
         var samples = listOf<Pair<Long, Double>>()
         try {
@@ -214,7 +217,7 @@ class CopyEngineService : Service() {
                             job.dest,
                             job.moving,
                             Conflict.valueOf(job.policy),
-                            job.verify,
+                            job.moving || job.verify,
                             object : Listener {
                                 override fun progress(
                                     path: String,
@@ -275,7 +278,9 @@ class CopyEngineService : Service() {
                         if (stamp(to) == identity) Journal(this@CopyEngineService).record(from, to)
                     }
                 skipped += report.skipped
-                job = job.copy(next = index + 1, detail = "$skipped skipped")
+                val action = if (job.moving) "Moved" else if (job.verify) "Verified copies" else "Copied"
+                receipts.add("$action · ${report.completed} completed · ${report.skipped} skipped")
+                job = job.copy(next = index + 1, detail = "$skipped skipped\n" + receipts.joinToString("\n"))
                 jobs.save(job)
             }
             jobs.save(
@@ -293,7 +298,7 @@ class CopyEngineService : Service() {
                 jobs.save(
                     job.copy(
                         state = if (cancel) "Cancelled" else "Failed",
-                        detail = e.message.orEmpty(),
+                        detail = e.message.orEmpty().replace('\n', ' ') + "\n" + receipts.joinToString("\n"),
                     )
                 )
             }

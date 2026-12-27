@@ -12,8 +12,8 @@ android {
   applicationId="com.pixelgig.pixfiles"
   minSdk=30
   targetSdk=36
-  versionCode=3
-  versionName="0.3"
+  versionCode=4
+  versionName="0.4"
   ndk { abiFilters += "arm64-v8a" }
  }
  buildTypes { create("preview") { initWith(getByName("release")); signingConfig=signingConfigs.getByName("debug"); matchingFallbacks += "release" } }
@@ -24,6 +24,7 @@ android {
  }
 }
 dependencies {
+ implementation("androidx.documentfile:documentfile:1.0.1")
  implementation("androidx.room:room-runtime:2.7.2")
  implementation("androidx.room:room-ktx:2.7.2")
  ksp("androidx.room:room-compiler:2.7.2")

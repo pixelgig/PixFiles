@@ -1,0 +1,40 @@
+name: Modular preview
+on:
+  push:
+    branches: [modular-preview]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: '1.88.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install toolchains
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Build preview and optional modules
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          ./gradlew --no-daemon :storage:assembleDebug :archives:assembleDebug :app:assemblePreview --continue
+      - name: Verify preview signatures
+        run: |
+          for apk in app/build/outputs/apk/preview/app-preview.apk storage/build/outputs/apk/debug/storage-debug.apk archives/build/outputs/apk/debug/archives-debug.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixFiles-modular-test
+          path: |
+            app/build/outputs/apk/preview/app-preview.apk
+            storage/build/outputs/apk/debug/storage-debug.apk
+            archives/build/outputs/apk/debug/archives-debug.apk
+          if-no-files-found: error
