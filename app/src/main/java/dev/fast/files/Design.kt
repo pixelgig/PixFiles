@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
 import java.io.File
+import kotlinx.coroutines.withTimeoutOrNull
 
 val outfit =
     FontFamily(
@@ -270,6 +271,7 @@ fun FileTile(
     hold: () -> Unit,
     open: () -> Unit,
 ) {
+    val currentOpen by rememberUpdatedState(open)
     var peeking by remember(file) { mutableStateOf(false) }
     if (peeking) HoldPreview(file)
     val cat = kind(file)
@@ -283,20 +285,17 @@ fun FileTile(
         Box(
             Modifier.size(if (grid) 68.dp else 42.dp).clip(RoundedCornerShape(10.dp))
                 .then(if (folder || selected) Modifier else Modifier.pointerInput(file) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val press = awaitLongPressOrCancellation(down.id)
-                        if (press != null) {
-                            press.consume()
-                            peeking = true
+                    detectTapGestures(
+                        onTap = { currentOpen() },
+                        onPress = {
                             try {
-                                do {
-                                    val event = awaitPointerEvent()
-                                    event.changes.forEach { it.consume() }
-                                } while (event.changes.any { it.pressed })
+                                if (withTimeoutOrNull(360L) { tryAwaitRelease() } == null) {
+                                    peeking = true
+                                    tryAwaitRelease()
+                                }
                             } finally { peeking = false }
                         }
-                    }
+                    )
                 }),
             contentAlignment = Alignment.Center,
         ) {
