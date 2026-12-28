@@ -1,6 +1,8 @@
-# PixFiles 0.3 preview
+# PixFiles 0.4 preview
 
-[Download PixFiles v0.3 APK for ARM64 Android 11+](https://raw.githubusercontent.com/pixelgig/PixFiles/main/downloads/PixFiles-0.3-arm64-preview.apk)
+[Download PixFiles v0.4 for ARM64 Android 11+](https://raw.githubusercontent.com/pixelgig/PixFiles/modular-preview/downloads/PixFiles-0.4-arm64-preview.apk)
+
+Install the single APK, then open **Settings → Modules** to download Storage review or Advanced archives. Each module runs inside PixFiles. Use Open, Update, Export or Remove to manage individual modules. Import a signed .pixmodule for offline setup. The earlier companion apps are no longer used. See [module packaging](modules/README.md).
 
 Experimental sideloadable file manager for ARM64 Android 11 and newer. Use copies of nonessential files until you have tested your phone and drive. A debug signing key is local to the build machine. Use a personal release key for long-term upgrades.
 

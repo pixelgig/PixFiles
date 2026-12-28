@@ -1,2 +1,3 @@
 1da6404b21b0da126a5f71cbf6f32773d4bbe1fcdb3b9aec5d06ee35f25bcbf8  PixFiles-0.2-arm64-debug.apk
 504de659be9109f836d5b2cc8fa07ec82bdcb9a730b9267d5a6ecba2054581b6  PixFiles-0.3-arm64-preview.apk
+126d133e579744139cd04c2aae2b7d5f67245c233b5f78207de47a8521851ef1  PixFiles-0.4-arm64-preview.apk
