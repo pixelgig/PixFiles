@@ -14,7 +14,8 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-public class ToolActivity extends Activity {
+public class ToolActivity extends dev.fast.files.ModuleTool {
+    public ToolActivity(Activity host) { super(host); }
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     LinearLayout body;
     TextView status;
@@ -67,7 +68,7 @@ public class ToolActivity extends Activity {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
     }
 
-    @Override protected void onDestroy() {
+    @Override public void onDestroy() {
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -104,7 +105,7 @@ public class ToolActivity extends Activity {
         });
     }
 
-    @Override protected void onActivityResult(int code, int result, Intent data) {
+    @Override public void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (result != RESULT_OK || data == null) return;
         root = DocumentFile.fromTreeUri(this, data.getData());

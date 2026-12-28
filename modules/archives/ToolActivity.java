@@ -3,7 +3,7 @@ package com.pixelgig.pixfiles.archives;
 import net.lingala.zip4j.ZipFile;
 import net.lingala.zip4j.model.FileHeader;
 import org.apache.commons.compress.archivers.sevenz.*;
-import androidx.core.content.FileProvider;
+
 import android.app.*;
 import android.content.*;
 import android.net.Uri;
@@ -15,7 +15,8 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-public class ToolActivity extends Activity {
+public class ToolActivity extends dev.fast.files.ModuleTool {
+    public ToolActivity(Activity host) { super(host); }
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     LinearLayout body;
     TextView status;
@@ -98,7 +99,7 @@ public class ToolActivity extends Activity {
         });
     }
 
-    @Override protected void onActivityResult(int code, int result, Intent data) {
+    @Override public void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (result != RESULT_OK || data == null) return;
         Uri uri = data.getData();
@@ -220,12 +221,12 @@ public class ToolActivity extends Activity {
             if (selected.size() != 1) return;
             submit(() -> {
                 read(selected,null);
-                Uri uri = FileProvider.getUriForFile(this,getPackageName()+".preview",temp);
+                Uri uri = previewUri(temp);
                 runOnUiThread(() -> {
                     browse();
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,getContentResolver().getType(uri))
-                            .setClassName(getPackageName().substring(0,getPackageName().lastIndexOf('.')), "dev.fast.files.Viewer")
+                            .setClassName(getPackageName(), "dev.fast.files.Viewer")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
                     } catch (ActivityNotFoundException e) { line("Install PixFiles to preview"); }
                 });
@@ -244,7 +245,7 @@ public class ToolActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() {
+    @Override public void onDestroy() {
         worker.shutdownNow();
         super.onDestroy();
         if (source != null) source.delete();

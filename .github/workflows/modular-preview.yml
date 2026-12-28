@@ -24,24 +24,17 @@ jobs:
         run: |
           rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
-      - name: Build preview and optional modules
+      - name: Verify signed modules
+        run: python3 modules/verify.py
+      - name: Build single PixFiles test APK
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          bash gradlew --no-daemon -PmodularTest=true :storage:assembleDebug :archives:assembleDebug :app:assemblePreview --continue
-      - name: Verify preview signatures
-        run: |
-          set -euo pipefail
-          mkdir -p bundle
-          for apk in app/build/outputs/apk/preview/app-preview.apk storage/build/outputs/apk/debug/storage-debug.apk archives/build/outputs/apk/debug/archives-debug.apk; do
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signature"
-            grep 'Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/signature" >> "$RUNNER_TEMP/signers"
-            unzip -tq "$apk"
-            cp "$apk" bundle/
-          done
-          test "$(sort -u "$RUNNER_TEMP/signers" | wc -l)" = 1
-          (cd bundle && sha256sum *.apk > SHA256SUMS.txt)
+          bash gradlew --no-daemon -PmodularTest=true :app:assemblePreview
+          apk=app/build/outputs/apk/preview/app-preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+          unzip -tq "$apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: PixFiles-modular-test
-          path: bundle/
+          name: PixFiles-single-app
+          path: app/build/outputs/apk/preview/app-preview.apk
           if-no-files-found: error
