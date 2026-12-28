@@ -552,14 +552,23 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.weight(0.7f).padding(12.dp)) {
                     Text("Destination", style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { go(destination) }) { Text(destination) }
-                    val children by produceState(emptyList<File>(), destination, refresh, revision) {
-                        value = withContext(Dispatchers.IO) { File(destination).listFiles().orEmpty().sortedBy { it.name } }
-                    }
+                    val children by
+                        produceState(emptyList<File>(), destination, refresh, revision) {
+                            value =
+                                withContext(Dispatchers.IO) {
+                                    File(destination).listFiles().orEmpty().sortedBy { it.name }
+                                }
+                        }
                     LazyColumn {
                         items(children) { child ->
-                            TextButton(onClick = {
-                                if (child.isDirectory) destination = child.path else openFile(child, false)
-                            }) { Text(child.name) }
+                            TextButton(
+                                onClick = {
+                                    if (child.isDirectory) destination = child.path
+                                    else openFile(child, false)
+                                }
+                            ) {
+                                Text(child.name)
+                            }
                         }
                     }
                 }
@@ -584,6 +593,7 @@ class MainActivity : ComponentActivity() {
                                     tab == 1 -> "Apps"
                                     tab == 2 -> "Transfers"
                                     tab == 3 -> "Settings"
+                                    tab == 6 -> "Module Store"
                                     tab == 4 -> "Permissions"
                                     tab == 5 -> "Undo & recycle bin"
                                     category >= 0 -> categories[category]
@@ -666,11 +676,20 @@ class MainActivity : ComponentActivity() {
                         }
                         if (explorer && !restricted) {
                             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                TextButton(onClick = { destination = if (destination == path) "" else path }) {
-                                    Text(if (destination == path) "Unpin destination" else "Pin destination")
+                                TextButton(
+                                    onClick = {
+                                        destination = if (destination == path) "" else path
+                                    }
+                                ) {
+                                    Text(
+                                        if (destination == path) "Unpin destination"
+                                        else "Pin destination"
+                                    )
                                 }
                                 if (destination != "" && destination != path)
-                                    TextButton(onClick = { go(destination) }) { Text("Go to " + File(destination).name) }
+                                    TextButton(onClick = { go(destination) }) {
+                                        Text("Go to " + File(destination).name)
+                                    }
                             }
                         }
                         if (home || tab == 1 || search || category >= 0)
@@ -709,12 +728,16 @@ class MainActivity : ComponentActivity() {
                                         Text("× ${selection.size}")
                                     }
                                     if (destination.isNotEmpty() && destination != path) {
-                                        TextButton(onClick = {
-                                            clip = selection.toList()
-                                            move = false
-                                            go(destination)
-                                            dialog = "Paste"
-                                        }) { Text("Copy to " + File(destination).name) }
+                                        TextButton(
+                                            onClick = {
+                                                clip = selection.toList()
+                                                move = false
+                                                go(destination)
+                                                dialog = "Paste"
+                                            }
+                                        ) {
+                                            Text("Copy to " + File(destination).name)
+                                        }
                                     }
                                     listOf("Copy", "Move").forEach { label ->
                                         TextButton(
@@ -955,17 +978,27 @@ class MainActivity : ComponentActivity() {
                                         f.parentFile?.name.orEmpty(),
                                         selected = f.path in selection,
                                         hold = {
-                                            selection = if (f.path in selection) selection - f.path else selection + f.path
+                                            selection =
+                                                if (f.path in selection) selection - f.path
+                                                else selection + f.path
                                         },
                                     ) {
                                         if (selection.isEmpty()) openFile(f, false, list)
-                                        else selection = if (f.path in selection) selection - f.path else selection + f.path
+                                        else
+                                            selection =
+                                                if (f.path in selection) selection - f.path
+                                                else selection + f.path
                                     }
-                                    if (!browsing) TextButton(onClick = {
-                                        priorSearch = query
-                                        reveal = f.path
-                                        go(f.parent.orEmpty())
-                                    }) { Text("Show in folder") }
+                                    if (!browsing)
+                                        TextButton(
+                                            onClick = {
+                                                priorSearch = query
+                                                reveal = f.path
+                                                go(f.parent.orEmpty())
+                                            }
+                                        ) {
+                                            Text("Show in folder")
+                                        }
                                 }
                                 if (browsing) {
                                     item {
@@ -1007,7 +1040,9 @@ class MainActivity : ComponentActivity() {
                                     if (!busy && reveal.isNotEmpty()) {
                                         val i = visible.indexOfFirst { it.path == reveal }
                                         if (i >= 0) {
-                                            gridState.scrollToItem(i + if (sizes.isNotEmpty() && !grid) 1 else 0)
+                                            gridState.scrollToItem(
+                                                i + if (sizes.isNotEmpty() && !grid) 1 else 0
+                                            )
                                             delay(1800)
                                             reveal = ""
                                         }
@@ -1015,7 +1050,8 @@ class MainActivity : ComponentActivity() {
                                 }
                                 LazyVerticalGrid(
                                     if (grid) GridCells.Adaptive(106.dp) else GridCells.Fixed(1),
-                                    body, state = gridState,
+                                    body,
+                                    state = gridState,
                                 ) {
                                     if (sizes.isNotEmpty() && !grid)
                                         item {
@@ -1076,7 +1112,14 @@ class MainActivity : ComponentActivity() {
                                                     input = e.path
                                                     dialog = "Export"
                                                 }
-                                                else -> openFile(f, false, visible.filterNot { it.folder }.map { File(it.path) })
+                                                else ->
+                                                    openFile(
+                                                        f,
+                                                        false,
+                                                        visible
+                                                            .filterNot { it.folder }
+                                                            .map { File(it.path) },
+                                                    )
                                             }
                                         }
                                     }
@@ -1156,26 +1199,40 @@ class MainActivity : ComponentActivity() {
                                 Text(b.dest)
                                 Text(b.detail.substringBefore("\n"))
                                 var receipt by remember { mutableStateOf(false) }
-                                TextButton(onClick = { receipt = true }) { Text("Transfer receipt") }
-                                if (receipt) AlertDialog(
-                                    onDismissRequest = { receipt = false },
-                                    title = { Text("Transfer #${b.id}") },
-                                    text = {
-                                        val lines = remember(b.detail) { b.detail.lines().drop(1) }
-                                        LazyColumn {
-                                            item { Text("To " + b.dest + "\n" + b.policy) }
-                                            itemsIndexed(b.paths()) { i, source ->
-                                                val result = when {
-                                                    i < b.next -> lines.getOrNull(i) ?: "Processed"
-                                                    i == b.next && b.state == "Failed" -> b.detail.substringBefore("\n")
-                                                    else -> "Unfinished"
+                                TextButton(onClick = { receipt = true }) {
+                                    Text("Transfer receipt")
+                                }
+                                if (receipt)
+                                    AlertDialog(
+                                        onDismissRequest = { receipt = false },
+                                        title = { Text("Transfer #${b.id}") },
+                                        text = {
+                                            val lines =
+                                                remember(b.detail) { b.detail.lines().drop(1) }
+                                            LazyColumn {
+                                                item { Text("To " + b.dest + "\n" + b.policy) }
+                                                itemsIndexed(b.paths()) { i, source ->
+                                                    val result =
+                                                        when {
+                                                            i < b.next ->
+                                                                lines.getOrNull(i) ?: "Processed"
+                                                            i == b.next && b.state == "Failed" ->
+                                                                b.detail.substringBefore("\n")
+                                                            else -> "Unfinished"
+                                                        }
+                                                    Text(
+                                                        source + "\n" + result,
+                                                        Modifier.padding(vertical = 8.dp),
+                                                    )
                                                 }
-                                                Text(source + "\n" + result, Modifier.padding(vertical = 8.dp))
                                             }
-                                        }
-                                    },
-                                    confirmButton = { TextButton(onClick = { receipt = false }) { Text("Close") } }
-                                )
+                                        },
+                                        confirmButton = {
+                                            TextButton(onClick = { receipt = false }) {
+                                                Text("Close")
+                                            }
+                                        },
+                                    )
                                 Row {
                                     if (b.state == "Queued")
                                         TextButton(
@@ -1211,6 +1268,7 @@ class MainActivity : ComponentActivity() {
                         }
                     4 ->
                         Column(body.verticalScroll(rememberScrollState())) {
+                            Sub("Manage access for this device. Changes open Android settings.")
                             listOf(
                                     Triple(
                                         "All files access",
@@ -1232,12 +1290,23 @@ class MainActivity : ComponentActivity() {
                                     ),
                                 )
                                 .forEach { (label, allowed, screen) ->
-                                    ListItem(
-                                        headlineContent = { Text(label) },
-                                        supportingContent = {
-                                            Sub(if (allowed) "Allowed" else "Not granted")
+                                    Panel(
+                                        when (screen) {
+                                            Settings.ACTION_APP_NOTIFICATION_SETTINGS ->
+                                                "notifications"
+                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES -> "download"
+                                            else -> "folder"
                                         },
-                                        trailingContent = {
+                                        label,
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                if (allowed) "●  Allowed" else "○  Not granted",
+                                                Modifier.weight(1f),
+                                                color =
+                                                    if (allowed) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
                                             Tool("open_in_new", "Manage $label") {
                                                 runCatching {
                                                         startActivity(
@@ -1262,12 +1331,26 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     .onFailure { message("Open system settings") }
                                             }
-                                        },
-                                    )
+                                        }
+                                        Sub(
+                                            when (screen) {
+                                                Settings.ACTION_APP_NOTIFICATION_SETTINGS ->
+                                                    "Show transfer progress and completion alerts."
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES ->
+                                                    "Allow Android to install PixFiles updates."
+                                                else ->
+                                                    "Browse shared folders and analyze mounted drives."
+                                            }
+                                        )
+                                    }
                                 }
-                            Text(bridge.state)
-                            Button(onClick = { bridge.connect() }) { Text("Connect Shizuku") }
+                            Panel("settings", "Shizuku") {
+                                Text(bridge.state)
+                                Button(onClick = { bridge.connect() }) { Text("Connect Shizuku") }
+                            }
                         }
+                    6 ->
+                        Column(body.verticalScroll(rememberScrollState())) { ModulePanel(revision) }
                     5 ->
                         LazyColumn(body) {
                             if (history.isEmpty()) item { Text("Nothing to restore") }
@@ -1292,93 +1375,146 @@ class MainActivity : ComponentActivity() {
                         }
                     else ->
                         Column(body.verticalScroll(rememberScrollState())) {
-                            Heading("Appearance")
-                            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                listOf("System", "Light", "Dark", "OLED").forEach { mode ->
-                                    FilterChip(
-                                        selected = (settings[themeKey] ?: "System") == mode,
-                                        onClick = {
-                                            scope.launch { prefs.edit { it[themeKey] = mode } }
-                                        },
-                                        label = { Text(mode) },
-                                    )
-                                }
-                            }
-                            ListItem(
-                                headlineContent = { Text("Show hidden files") },
-                                trailingContent = { Switch(hidden, { hidden = it }) },
-                            )
-                            ListItem(
-                                headlineContent = { Text("Verify copied files") },
-                                trailingContent = {
-                                    Switch(
-                                        settings[checkKey] == true,
-                                        { v -> scope.launch { prefs.edit { it[checkKey] = v } } },
-                                    )
-                                },
-                            )
-                            ModulePanel(revision)
-                            TextButton(onClick = { switch(4) }) { Text("Storage & permissions") }
-                            TextButton(onClick = { switch(5) }) { Text("Undo & recycle bin") }
-                            Sub("Keep deleted files for")
-                            Row {
-                                listOf(7, 30, 90, 0).forEach { days ->
-                                    FilterChip(
-                                        selected = (settings[retention] ?: 30) == days,
-                                        onClick = {
-                                            scope.launch { prefs.edit { it[retention] = days } }
-                                        },
-                                        label = { Text(if (days == 0) "Forever" else "$days days") },
-                                    )
-                                }
-                            }
-                            Heading("PixFiles 0.3", Modifier.padding(top = 24.dp))
-                            Button(
-                                enabled = !checking,
-                                onClick = {
-                                    scope.launch {
-                                        checking = true
-                                        runCatching {
-                                                withContext(Dispatchers.IO) {
-                                                    checkUpdate(this@MainActivity)
-                                                }
-                                            }
-                                            .onSuccess {
-                                                update = it
-                                                if (it == null)
-                                                    message("No newer stable APK available")
-                                            }
-                                            .onFailure {
-                                                message("Could not check GitHub releases")
-                                            }
-                                        checking = false
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                listOf("Module Store" to 6, "Permissions" to 4).forEach {
+                                    (title, route) ->
+                                    val accent =
+                                        if (route == 6) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.tertiaryContainer
+                                    Surface(
+                                        onClick = { switch(route) },
+                                        modifier = Modifier.weight(1f),
+                                        color = accent,
+                                        shape = RoundedCornerShape(24.dp),
+                                    ) {
+                                        Column(
+                                            Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Glyph(
+                                                if (route == 6) "apps" else "lock",
+                                                LocalContentColor.current,
+                                                28,
+                                            )
+                                            Text(
+                                                title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                            )
+                                        }
                                     }
-                                },
-                            ) {
-                                Text(if (checking) "Please wait…" else "Check GitHub for updates")
+                                }
                             }
-                            update?.let { candidate ->
+                            Panel("palette", "Appearance") {
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf("System", "Light", "Dark", "OLED").forEach { mode ->
+                                        FilterChip(
+                                            selected = (settings[themeKey] ?: "System") == mode,
+                                            onClick = {
+                                                scope.launch { prefs.edit { it[themeKey] = mode } }
+                                            },
+                                            label = { Text(mode) },
+                                        )
+                                    }
+                                }
+                            }
+                            Panel("folder", "File management") {
+                                ListItem(
+                                    colors =
+                                        ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    headlineContent = { Text("Show hidden files") },
+                                    trailingContent = { Switch(hidden, { hidden = it }) },
+                                )
+                                ListItem(
+                                    colors =
+                                        ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    headlineContent = { Text("Verify copied files") },
+                                    trailingContent = {
+                                        Switch(
+                                            settings[checkKey] == true,
+                                            { v ->
+                                                scope.launch { prefs.edit { it[checkKey] = v } }
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                            Panel("delete", "Recycle bin") {
+                                TextButton(onClick = { switch(5) }) { Text("Undo & recycle bin") }
+                                Sub("Keep deleted files for")
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(7, 30, 90, 0).forEach { days ->
+                                        FilterChip(
+                                            selected = (settings[retention] ?: 30) == days,
+                                            onClick = {
+                                                scope.launch { prefs.edit { it[retention] = days } }
+                                            },
+                                            label = {
+                                                Text(if (days == 0) "Forever" else "$days days")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Panel(
+                                "info",
+                                "PixFiles " +
+                                    packageManager.getPackageInfo(packageName, 0).versionName,
+                            ) {
                                 Button(
                                     enabled = !checking,
                                     onClick = {
                                         scope.launch {
                                             checking = true
                                             runCatching {
-                                                    val intent =
-                                                        withContext(Dispatchers.IO) {
-                                                            fetchUpdate(
-                                                                this@MainActivity,
-                                                                candidate,
-                                                            )
-                                                        }
-                                                    startActivity(intent)
+                                                    withContext(Dispatchers.IO) {
+                                                        checkUpdate(this@MainActivity)
+                                                    }
                                                 }
-                                                .onFailure { message(it.message.orEmpty()) }
+                                                .onSuccess {
+                                                    update = it
+                                                    if (it == null)
+                                                        message("No newer stable APK available")
+                                                }
+                                                .onFailure {
+                                                    message("Could not check GitHub releases")
+                                                }
                                             checking = false
                                         }
                                     },
                                 ) {
-                                    Text("Download & install " + candidate.version)
+                                    Text(
+                                        if (checking) "Please wait…" else "Check GitHub for updates"
+                                    )
+                                }
+                                update?.let { candidate ->
+                                    Button(
+                                        enabled = !checking,
+                                        onClick = {
+                                            scope.launch {
+                                                checking = true
+                                                runCatching {
+                                                        val intent =
+                                                            withContext(Dispatchers.IO) {
+                                                                fetchUpdate(
+                                                                    this@MainActivity,
+                                                                    candidate,
+                                                                )
+                                                            }
+                                                        startActivity(intent)
+                                                    }
+                                                    .onFailure { message(it.message.orEmpty()) }
+                                                checking = false
+                                            }
+                                        },
+                                    ) {
+                                        Text("Download & install " + candidate.version)
+                                    }
                                 }
                             }
                         }

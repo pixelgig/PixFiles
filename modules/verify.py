@@ -1,6 +1,7 @@
 """Check the exact signed artifacts used by the host and reject modified payloads."""
 import base64
 import pathlib
+import os
 import subprocess
 import tempfile
 
@@ -19,6 +20,16 @@ with tempfile.TemporaryDirectory() as temp:
         content = data[384:]
         version = int((root / name / 'version').read_text())
         assert content.startswith(f'PIX1\n{name}\n{version}\ndex\n'.encode())
+        payload = content.split(b'\n', 3)[3]
+        assert int.from_bytes(payload[32:36], "little") == len(payload)
+        if os.getenv('ANDROID_HOME'):
+            dex = pathlib.Path(temp) / 'module.dex'
+            dex.write_bytes(payload)
+            dump = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0/dexdump'
+            listing = subprocess.check_output([str(dump), str(dex)])
+            entry = f"Lcom/pixelgig/pixfiles/{name}/ToolActivity;".encode()
+            assert b"Class descriptor  : '" + entry + b"'" in listing
+            assert b"Ldev/fast/files/ModuleTool;" in listing
         command = ['openssl', 'dgst', '-sha256', '-keyform', 'DER', '-verify',
                    str(public_key), '-signature', str(signature)]
         subprocess.run(command, input=content, check=True)

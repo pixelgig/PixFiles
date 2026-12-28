@@ -13,8 +13,8 @@ android {
   manifestPlaceholders["appLabel"] = if (project.hasProperty("modularTest")) "PixFiles Test" else "PixFiles"
   minSdk=30
   targetSdk=36
-  versionCode=4
-  versionName="0.4"
+  versionCode=5
+  versionName="0.5"
   ndk { abiFilters += "arm64-v8a" }
  }
  buildTypes { create("preview") { initWith(getByName("release")); signingConfig=signingConfigs.getByName("debug"); matchingFallbacks += "release" } }
